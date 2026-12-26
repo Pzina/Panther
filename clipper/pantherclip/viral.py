@@ -48,6 +48,7 @@ FEELING = _r(r"i feel|feel like|so excited|i wanted to|i've been|my favorite|i'm
 
 GOODBYE = _r(r"bye|thank you|thanks for|see you|love you guys|have a (?:great|good|nice)|follow (?:me|for)|subscribe|let me know|link in",
              r"merci (?:a|d'|de|pour|beaucoup|tout)|a (?:bientot|la prochaine|plus|tres vite)|abonn\w+|au revoir|bisous?|likez?|partagez|dites (?:le )?moi (?:en|dans)|en commentaires?|bonne (?:journee|soiree)")
+PROMO = _r(r"subscrib\w+|follow me|like button|abonn\w+|likez|pouce (?:bleu|en l'air)")
 PROMISE = re.compile(r"(?:wait for it|watch (?:this|what happens)|you'll see|check this out|here's what happened|regardez(?: \S+)?|vous allez voir|tu vas voir|attendez|je vous montre|voila ce qui s'est passe)$")
 # Le propos passe à autre chose : ni une fin, ni un milieu de clip.
 SHIFT = re.compile(r"^(?:(?:et|bon|bref|voila|donc|alors|so|and|okay|ok|well) )*(?:sinon|bref|(?:on|je) passe a|passons|autre (?:chose|sujet|question)|(?:prochaine|derniere) question"

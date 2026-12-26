@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .config import EMOJI, FONTS
 from .lexicon import emoji_file
+from .transcribe import restarts
 
 FONT_FILES = {
     "Montserrat": ("Montserrat.ttf", 900), "Poppins": ("Poppins-ExtraBold.ttf", None), "Poppins doux": ("Poppins-Bold.ttf", None),
@@ -120,6 +121,7 @@ def pages(words: list[dict], style: dict) -> list[dict]:
         if cur:
             length = sum(len(x["w"]) + 1 for x in cur) + len(w["w"])
             if (w.get("cut") or len(cur) >= style["words"] or length > style["chars"] * style["lines"] or w["s"] - cur[-1]["e"] > 0.55
+                    or len(cur) > 1 and restarts(cur[-1]["w"], w["w"])
                     or re.search(r"[.!?…]$" if len(cur) < 2 else r"[.!?…,;:]$", cur[-1]["w"].replace("\u00a0", ""))):
                 flush()
         cur.append(w)

@@ -133,3 +133,21 @@ def test_debut_au_milieu_d_une_histoire():
     assert not viral.orphan("Mon patron est venu et il a crié.", "Ma femme dormait.")
     assert not viral.orphan("Il faut dormir plus.", "Mon patron m'a appelé.")
     assert not viral.orphan("Il a tout perdu.", "La météo est belle.")
+
+
+def test_debut_coupe_et_appel_a_s_abonner():
+    from pantherclip.transcribe import sentences
+    suite = "On a trouvé la porte du fond hier soir. Il y avait un garde juste devant."
+    def notes(first):
+        words = make_words("Rien de spécial ici") + make_words(first + " " + suite, 5)
+        s = sentences(words)
+        return analyze.LocalScorer(words, s, np.full(4000, 0.1)).score(1, len(s) - 1, 20)
+    propre, coupe, promo = notes("Le mur est trop haut."), notes("le mur est trop haut."), notes("Pensez à vous abonner.")
+    assert coupe[0]["hook"] < propre[0]["hook"] and "au milieu d'une phrase" in coupe[1]["hook"].lower()
+    assert promo[0]["flow"] < propre[0]["flow"]
+
+
+def test_titre_ni_vide_ni_reduit_a_un_mot():
+    texte = "Okay. What about this? Can I steal this car from the parking lot? He told me the police never come here. We run. Then it all goes wrong."
+    c = analyze.find_clips({}, {"words": make_words(texte), "language": "en"}, np.full(4000, 0.1), {"engine": "local", "length": "0-30", "count": 1}, "t")["clips"][0]
+    assert len(c["title"].split()) >= 6 and "goes wrong" not in c["title"]

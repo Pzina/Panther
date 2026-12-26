@@ -74,6 +74,8 @@ L'usage est facturé par Anthropic, de l'ordre de quelques dizaines de centimes 
 
 ## Bon à savoir
 
+- Sous Windows, le Contrôle intelligent des applications peut bloquer un composant du module d'accès à Claude. L'outil marche alors
+  avec l'analyse locale, et **Réglages** l'indique.
 - L'indice de viralité sert à trier les clips. Il ne prédit pas le nombre de vues (l'écart mesuré est réel mais modeste) ; la note « tendance » repère des thèmes
   porteurs, elle ne consulte pas les tendances du jour.
 - Le choix des passages repose sur la parole : une vidéo sans voix ne donne pas de clips.

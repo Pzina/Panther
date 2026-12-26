@@ -247,7 +247,9 @@ class Store:
             for f in folder.glob("*_*.json"):
                 x, y = map(int, f.stem.split("_"))
                 if x <= a and y >= b:
-                    return vision.crop(json.loads(f.read_text("utf-8")), a - x, tl.count)
+                    known = json.loads(f.read_text("utf-8"))
+                    if "cam" in known:  # sinon, analyse d'une version précédente de l'outil : à refaire
+                        return vision.crop(known, a - x, tl.count)
             info = self.info(p)
             margin = int(4 * info.rate)  # permet d'ajuster début et fin sans tout recalculer
             x, y = max(0, a - margin), max(b, min(int(info.duration * info.rate), b + margin))

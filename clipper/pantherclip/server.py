@@ -56,6 +56,7 @@ def public_settings() -> dict:
     key = s.pop("anthropic_api_key")
     s["has_key"] = bool(key)
     s["claude"] = analyze.claude_available({"anthropic_api_key": key})
+    s["claude_problem"] = analyze.claude_problem()
     s["has_logo"] = config.logo_path() is not None
     return s
 

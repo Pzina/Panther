@@ -31,7 +31,11 @@ a about all also am an and any are as at be been but by can could did do does do
 have he her here him his how i if in into is it its just know like me more most my no not now of on one only or our out
 over people really right say she so some than that the their them then there these they thing things think this those to
 too up us very want was way we well were what when where which who why will with would yeah yes you your
+gonna wanna gotta kinda cuz okay ok alright hey guys oh gosh yep nope maybe literally actually basically
 """)
+
+# Mots courants qui, avec une majuscule, ouvrent une phrase. « I » en porte toujours une et ne renseigne pas.
+STARTERS = (STOP | _set("wait look listen wow please never hopefully so attends attendez regarde regardez ecoute voila")) - {"i", "i'm"}
 
 # Début de phrase qui dépend de ce qui précède : mauvais point d'entrée pour un clip.
 DANGLING = _set("""et mais donc alors car or puis ensuite enfin du ainsi ca cela celui celle lui elle il ils elles
@@ -86,10 +90,10 @@ EMOJI_STEMS = {
     "❤️": "amour love aime coeur heart", "😂": "rire drole funny laugh rigol blague", "😱": "peur choc shock fear terrif",
     "🤯": "incroyable dingue insane crazy fou", "😡": "colere angry enerv rage", "😢": "triste sad pleur cry",
     "💀": "mort dead death mourir tue", "⚠️": "danger attention warning risque", "🚫": "interdi stop arret forbid jamais",
-    "🤫": "secret", "🤥": "mensonge ment lie menteu", "🏆": "gagn win victoire champion succes reuss success", "❌": "erreur echec fail mistake faux",
+    "🤫": "secret", "🤥": "mensonge ment menteu liar lying", "🏆": "gagn win victoire champion succes reuss success", "❌": "erreur echec fail mistake faux",
     "⏰": "temps time heure minute retard", "📅": "jour semaine week mois annee year", "😴": "dormir sommeil sleep fatigue",
     "💪": "force fort strong muscl effort sport", "🏋️": "gym entrain workout", "🍔": "manger eat nourrit food repas",
-    "☕": "cafe coffee", "💼": "travail work boulot entreprise business job", "🤝": "client accord deal partenari",
+    "☕": "cafe coffee", "💼": "travail boulot entreprise business job", "🤝": "client accord deal partenari",
     "📱": "telephone phone tiktok instagram appli", "💻": "ordinateur computer code logiciel internet", "🤖": "robot ia chatgpt algorithm",
     "🎮": "jeu game gaming joueur", "⚽": "foot football ballon", "🎵": "musique music chanson", "🎬": "film video cinema tourn",
     "📚": "livre book lire etude ecole school appren", "✍️": "ecri write", "🏠": "maison house immobilier appart", "🚗": "voiture car condui",
@@ -100,11 +104,16 @@ EMOJI_STEMS = {
     "🐶": "chien dog", "🐱": "chat cat", "🗳️": "politique vote election president", "⚖️": "loi justice law juge", "🕵️": "enquete cherch search",
 }
 # Mots exacts : trop courts pour être utilisés comme préfixes.
-_EXACT = _set("ia but roi ment lie eat car cat dog law chat jour feu cle job win hot sun key vote loi fou tue film code cry week")
+_EXACT = _set("accord ia but roi ment eat car cat dog law chat jour feu cle job win hot sun key vote loi fou tue film code cry week")
+
+# Faux amis : « but » n'est pas un but en anglais, « car » n'est pas une voiture en français.
+_FOREIGN = {"en": _set("but chat jour feu cle loi fou tue ment accord"), "fr": _set("car eat win hot sun key law cry week")}
 
 
-def emoji_for(word: str) -> str | None:
+def emoji_for(word: str, lang: str | None = None) -> str | None:
     n = norm(word)
+    if n in _FOREIGN.get(lang or "", ()):
+        return None
     if len(n) < 2 or n in STOP and n not in _EXACT:
         return None
     best = None

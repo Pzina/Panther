@@ -301,7 +301,7 @@ function settings() {
   const s = cfg.settings, D = $("#settings");
   D.innerHTML = `<form method="dialog"><h2>Réglages</h2>
     <label class="f"><span>Clé API Anthropic (analyse par Claude)</span><input type="password" name="key" autocomplete="off" placeholder="${s.has_key ? "Clé enregistrée, laissez vide pour la garder" : "sk-ant-…"}">
-      <span class="small">${s.claude ? "Claude est connecté." : "Sans Claude, l'analyse locale choisit et note les clips : gratuite, mais moins fine."} La clé reste sur cet ordinateur. L'utilisation est facturée par Anthropic.</span></label>
+      <span class="small">${s.claude_problem ? esc(s.claude_problem) + " L'analyse locale est utilisée." : s.claude ? "Claude est connecté." : "Sans Claude, l'analyse locale choisit et note les clips : gratuite, mais moins fine."} La clé reste sur cet ordinateur. L'utilisation est facturée par Anthropic.</span></label>
     ${s.has_key ? `<label class="sw"><span>Supprimer la clé enregistrée</span><input type="checkbox" name="rmkey"></label>` : ""}
     <label class="f"><span>Précision de la transcription</span><select name="whisper_model">${opt([["auto", "Automatique"], ["base", "Rapide"], ["small", "Équilibrée"], ["medium", "Précise, lente sans carte graphique"], ["large-v3-turbo", "Maximale"]], s.whisper_model)}</select></label>
     <label class="f"><span>Cookies pour les vidéos qui exigent une connexion</span><select name="cookies_browser">${opt([["", "Aucun"], ["chrome", "Chrome"], ["firefox", "Firefox"], ["edge", "Edge"], ["safari", "Safari"], ["brave", "Brave"]], s.cookies_browser)}</select></label>

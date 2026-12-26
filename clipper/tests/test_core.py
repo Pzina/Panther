@@ -122,6 +122,87 @@ def test_cadrage_toujours_dans_la_source(aspect, src):
                     assert p.cw / p.ch == pytest.approx(p.dst[2] / p.dst[3], rel=0.01)
 
 
+def cam_face(n, a=0, x=0.115, h=0.147):
+    ns = list(range(a, a + n, 3))
+    return {"n": ns, "x": [x] * len(ns), "y": [0.177] * len(ns), "w": 0.068, "h": h, "act": [1.0] * len(ns)}
+
+
+def stream(*plans):
+    """Plans d'une vidéo de jeu : (nombre d'images, webcam visible, autres visages)."""
+    shots, a = [], 0
+    for n, cam, others in plans:
+        corner = [cam_face(n, a)] if cam else []
+        shots.append({"a": a, "b": a + n, "faces": others or corner, "corner": corner})
+        a += n
+    cam = vision.webcam(shots, a)
+    return shots, cam
+
+
+def test_webcam_garde_sa_place_malgre_les_memes_et_transitions():
+    r = Reframer(1920, 1080, 1080, 1920, 30)
+    meme = face(.85, w=.17)
+    shots, cam = stream((6, False, []), (90, True, []), (45, True, [meme]), (10, False, []), (90, True, []), (60, False, []), (40, True, []))
+    cam["inset"] = [0.015, 0.023, 0.227, 0.36]
+    plan = r.plan({"shots": shots, "cam": cam})
+    # Flash du début et transition : même mise en page ; seul le vrai plan sans webcam montre l'image entière.
+    assert [s.layout for s in plan] == ["screen"] * 5 + ["fit", "screen"]
+    assert [(s.a, s.b) for s in plan] == [(s["a"], s["b"]) for s in shots]
+    for s in plan:
+        assert all(len(p.cx) == s.b - s.a for p in s.panels)
+        if s.layout == "screen":
+            content, person = s.panels
+            assert (person.cx - person.cw / 2).min() >= 0.015 * 1920 - 0.01 and (person.cx + person.cw / 2).max() <= 0.227 * 1920 + 0.01
+            assert (person.cy + person.ch / 2).max() <= 0.36 * 1080 + 0.01
+            assert (content.cx - content.cw / 2).min() >= 0.227 * 1920
+    assert r.plan({"shots": shots, "cam": cam}, genre="gaming")[1].hook_y > 0.3  # le titre ne cache pas le visage
+
+
+def test_personne_d_arriere_plan_n_est_pas_une_webcam():
+    shots, cam = stream((300, True, [face(.5, w=.2, n=300)]))
+    assert cam is None and [s.layout for s in Reframer(1920, 1080, 1080, 1920, 30).plan({"shots": shots, "cam": cam})] == ["fill"]
+
+
+def test_cadre_de_la_webcam_mesure():
+    rng = np.random.default_rng(1)
+    room = rng.integers(60, 120, (110, 130), np.uint8)  # décor fixe derrière la personne
+    grays = []
+    for n in range(0, 90, 3):
+        img = np.repeat(np.repeat(rng.integers(0, 255, (36, 64), np.uint8), 10, 0), 10, 1)  # le jeu change sans cesse
+        img = np.roll(img, rng.integers(0, 10, 2), (0, 1)).copy()
+        img[8:122, 9:143] = 230
+        img[10:120, 11:141] = room
+        grays.append((n, img))
+    f = cam_face(90)
+    box = vision._inset(grays, [{"a": 0, "b": 90, "faces": [f], "corner": [f]}], {"x": .115, "y": .177, "w": .068, "h": .147})
+    assert box is not None
+    x0, y0, x1, y1 = box[0] * 640, box[1] * 360, box[2] * 640, box[3] * 360
+    assert 11 <= x0 <= 24 and 10 <= y0 <= 22 and 128 <= x1 <= 141 and 107 <= y1 <= 120
+    assert vision._inset(grays[:3], [{"a": 0, "b": 90, "faces": [f], "corner": [f]}], {"x": .115, "y": .177, "w": .068, "h": .147}) is None
+
+
+def test_webcam_agrandie_en_cours_de_plan():
+    f = cam_face(300)
+    for k in range(40, 70):
+        f["x"][k], f["y"][k] = 0.146, 0.232
+    f["x"][10], f["y"][10] = 0.146, 0.232  # détection isolée : ignorée
+    cam = {"x": .115, "y": .177, "w": .068, "h": .147}
+    assert vision._punches({"a": 0, "b": 300, "corner": [f]}, cam) == [(0, 120), (120, 210), (210, 300)]
+    assert vision._punches({"a": 0, "b": 300, "corner": []}, cam) == [(0, 300)]
+
+
+def test_phrases_sans_point_et_sous_titres():
+    w = make_words("we can hide over here Look at this Leonida State Prison I think it is open")
+    assert [s["text"] for s in transcribe.sentences(w)] == ["we can hide over here", "Look at this Leonida State Prison I think it is open"]
+    pg = captions.pages([{**x, "kw": False, "emoji": None} for x in make_words("over here Look out")], captions.style_of({"template": "karaoke"}))
+    assert [len(p["words"]) for p in pg] == [2, 2]
+
+
+def test_emojis_selon_la_langue():
+    assert emoji_for("but", "en") is None and emoji_for("but", "fr") == "🎯"
+    assert emoji_for("car", "fr") is None and emoji_for("car", "en") == "🚗"
+    assert emoji_for("according", "en") is None and emoji_for("lie", "en") is None
+
+
 def test_extrait_d_analyse():
     v = {"count": 100, "shots": [{"a": 0, "b": 40, "faces": [face(.5, n=40)]}, {"a": 40, "b": 100, "faces": []}]}
     c = vision.crop(v, 30, 50)
@@ -142,7 +223,7 @@ def test_analyse_locale_prefere_le_passage_fort():
     assert r["plan"] is None
     assert engine == "local" and clips[0]["i0"] == len(a) and clips[0]["score"] > 70
     assert all(c["score"] < clips[0]["score"] - 15 for c in clips[1:])
-    assert not any(analyze.overlap(x, y) > 0.25 for x in clips for y in clips if x is not y)
+    assert not any(analyze.overlap(x, y) > 0.03 for x in clips for y in clips if x is not y)
 
 
 def test_repli_si_claude_echoue(monkeypatch):

@@ -1,12 +1,13 @@
 """Recadrage : choisit une mise en page par plan et calcule le mouvement de caméra."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from .vision import speaker
+from .vision import is_corner, same_place, speaker
 
+BRIEF = 0.7  # secondes : plus court, un plan est une transition ou un flash, pas une nouvelle mise en page
 LAYOUTS = ("auto", "fill", "fit", "split", "three", "four", "screen", "gameplay")
 
 
@@ -28,6 +29,7 @@ class Scene:
     panels: list[Panel] = field(default_factory=list)
     caption_y: float = 0.70
     blur: bool = False  # fond flouté derrière une image entière
+    hook_y: float | None = None  # haut du titre d'accroche, None = place habituelle
 
 
 def _smooth(ns: list, vals: list, a: int, b: int, still: float, fps: float) -> np.ndarray:
@@ -47,10 +49,12 @@ class Reframer:
         self.sw, self.sh, self.W, self.H, self.fps = src_w, src_h, out_w, out_h, fps
 
     def _panel(self, dst, face: dict | None, a: int, b: int, face_share: float, eye: float = 0.42,
-               max_w: float | None = None, min_scale: float = 0.45, x: float | None = None) -> Panel:
-        """Cadre un visage pour qu'il occupe `face_share` de la hauteur du panneau."""
+               max_w: float | None = None, min_scale: float = 0.45, x: float | None = None,
+               box: tuple[float, float, float, float] | None = None) -> Panel:
+        """Cadre un visage pour qu'il occupe `face_share` de la hauteur du panneau, sans sortir de `box` (pixels source)."""
         aspect = dst[2] / dst[3]
-        full = min(self.sh, self.sw / aspect)  # plus grand cadre possible
+        x0, y0, x1, y1 = box or (0, 0, self.sw, self.sh)
+        full = min(y1 - y0, (x1 - x0) / aspect)  # plus grand cadre possible
         ch = full
         if face is not None:
             ch = min(full, max(full * min_scale, face["h"] * self.sh / face_share))
@@ -65,7 +69,7 @@ class Reframer:
             cy = _smooth(face["n"], [v * self.sh for v in face["y"]], a, b, 0.20 * ch, self.fps) + (0.5 - eye) * ch
         if x is not None:
             cx = np.full(n, cw / 2 + x * (self.sw - cw))
-        return Panel(dst, np.clip(cx, cw / 2, self.sw - cw / 2), np.clip(cy, ch / 2, self.sh - ch / 2), cw, ch)
+        return Panel(dst, np.clip(cx, x0 + cw / 2, x1 - cw / 2), np.clip(cy, y0 + ch / 2, y1 - ch / 2), cw, ch)
 
     # ---- mises en page
 
@@ -114,12 +118,26 @@ class Reframer:
             panels.append(self._panel(cell, f, a, b, 0.42, 0.45, max_w=room, min_scale=0.3))
         return Scene(a, b, name, panels, y)
 
-    def content_and_face(self, a, b, face, name) -> Scene:
+    def _inset(self, face: dict, cam: dict | None) -> tuple[float, float, float, float] | None:
+        """Cadre de la webcam dans ce plan, en pixels ; suit un zoom ajouté au montage de la vidéo d'origine."""
+        if not cam or not cam.get("inset"):
+            return None
+        x0, y0, x1, y1 = cam["inset"]
+        k = face["h"] / cam["h"]
+        if abs(k - 1) > 0.12:
+            fx, fy = float(np.median(face["x"])), float(np.median(face["y"]))
+            x0, x1 = (fx + (v - cam["x"]) * k for v in (x0, x1))
+            y0, y1 = (fy + (v - cam["y"]) * k for v in (y0, y1))
+        return max(0.0, x0) * self.sw, max(0.0, y0) * self.sh, min(1.0, x1) * self.sw, min(1.0, y1) * self.sh
+
+    def content_and_face(self, a, b, face, name, cam=None) -> Scene:
         """Écran partagé ou jeu en cours, avec la personne dans l'autre panneau."""
         W, H = self.W, self.H
+        box = self._inset(face, cam)
         if name == "gameplay":
-            top = round(H * 0.3)
-            fdst, cdst, y = (0, 0, W, top), (0, top, W, H - top), 0.36
+            # Une webcam presque carrée demande un bandeau plus haut, sinon le visage serait coupé.
+            top = round(H * 0.3) if not box else round(min(0.4 * H, max(0.3 * H, W * (box[3] - box[1]) / (box[2] - box[0]))))
+            fdst, cdst, y = (0, 0, W, top), (0, top, W, H - top), top / H + 0.06
         else:
             top = round(min(H * 0.5, W * 3 / 4))
             cdst, fdst, y = (0, 0, W, top), (0, top, W, H - top), top / H
@@ -128,8 +146,15 @@ class Reframer:
         fx = float(np.median(face["x"]))
         # Le contenu est cadré du côté opposé à la webcam, déjà visible dans l'autre panneau.
         cx = self.sw / 2 if name == "gameplay" else (self.sw - cw / 2 if fx < 0.5 else cw / 2)
+        if box:  # si la place le permet, le contenu s'arrête avant la webcam
+            if fx < 0.5 and box[2] + 0.015 * self.sw + cw <= self.sw:
+                cx = max(cx, box[2] + 0.015 * self.sw + cw / 2)
+            elif fx >= 0.5 and box[0] - 0.015 * self.sw - cw >= 0:
+                cx = min(cx, box[0] - 0.015 * self.sw - cw / 2)
         content = Panel(cdst, np.full(n, cx), np.full(n, self.sh / 2.0), cw, cw / aspect)
-        return Scene(a, b, name, [content, self._panel(fdst, face, a, b, 0.45, 0.46, min_scale=0.15)], y)
+        # Le visage est en haut dans la mise en page « jeu » : le titre passe sous les sous-titres pour ne pas le cacher.
+        return Scene(a, b, name, [content, self._panel(fdst, face, a, b, 0.45, 0.46, min_scale=0.15, box=box)], y,
+                     hook_y=y + 0.08 if name == "gameplay" else None)
 
     # ---- choix
 
@@ -144,9 +169,7 @@ class Reframer:
             return [self.fill(a, b, max(faces, key=lambda f: f["h"]))]
         if len(faces) == 1:
             f = faces[0]
-            x, y = float(np.median(f["x"])), float(np.median(f["y"]))
-            corner = f["h"] < 0.24 and (x < 0.27 or x > 0.73) and (y > 0.62 or y < 0.3) and np.std(f["x"]) < 0.03
-            if corner and target <= 1:
+            if is_corner(f) and target <= 1:
                 return [self.content_and_face(a, b, f, "gameplay" if genre == "gaming" else "screen")]
             return [self.fill(a, b, f)]
         big = max(faces, key=lambda f: f["h"])
@@ -167,7 +190,33 @@ class Reframer:
                 scenes.append(self.fill(s, e, faces[who]) if solo else self.grid(s, e, faces, "split"))
         return scenes
 
-    def _forced(self, shot: dict, layout: str, crop_x: float | None) -> list[Scene]:
+    def _follow(self, shots: list[dict], cam: dict | None, genre: str) -> list[Scene]:
+        """Mise en page automatique, plan par plan ; la webcam garde sa place et une transition ne change rien."""
+        cam = cam if self.W <= self.H else None
+        out: list[list[Scene]] = []
+        for s in shots:
+            mine = next((f for f in s.get("corner", []) if same_place(f, cam)), None) if cam else None
+            if mine:
+                out.append([self.content_and_face(s["a"], s["b"], mine, "gameplay" if genre == "gaming" else "screen", cam)])
+            elif s["b"] - s["a"] < BRIEF * self.fps and (cam or not s["faces"]):
+                out.append([])
+            else:
+                out.append(self._auto(s, genre))
+        for k in range(1, len(out)):  # une transition prolonge le plan d'avant...
+            if not out[k] and out[k - 1]:
+                out[k] = [self._held(out[k - 1][-1], shots[k], -1)]
+        for k in reversed(range(len(out) - 1)):  # ... ou annonce le premier plan du clip
+            if not out[k] and out[k + 1]:
+                out[k] = [self._held(out[k + 1][0], shots[k], 0)]
+        return [x for s, scenes in zip(shots, out) for x in (scenes or self._auto(s, genre))]
+
+    @staticmethod
+    def _held(scene: Scene, shot: dict, k: int) -> Scene:
+        """Même mise en page, caméra arrêtée sur sa dernière position (k = -1) ou sa première (k = 0)."""
+        a, b = shot["a"], shot["b"]
+        return replace(scene, a=a, b=b, panels=[replace(p, cx=np.full(b - a, p.cx[k]), cy=np.full(b - a, p.cy[k])) for p in scene.panels])
+
+    def _forced(self, shot: dict, layout: str, crop_x: float | None, cam: dict | None = None) -> list[Scene]:
         a, b, faces = shot["a"], shot["b"], shot["faces"]
         need = {"split": 2, "three": 3, "four": 4}.get(layout)
         if layout == "fit":
@@ -175,14 +224,14 @@ class Reframer:
         if need and len(faces) >= need:
             chosen = sorted(sorted(faces, key=lambda f: -f["h"])[:need], key=lambda f: np.median(f["x"]))
             return [self.grid(a, b, chosen, layout)]
-        if layout in ("screen", "gameplay") and faces:
-            return [self.content_and_face(a, b, max(faces, key=lambda f: len(f["n"])), layout)]
+        mine = next((f for f in shot.get("corner", []) if same_place(f, cam)), None) if cam else None
+        if layout in ("screen", "gameplay") and (mine or faces):
+            return [self.content_and_face(a, b, mine or max(faces, key=lambda f: len(f["n"])), layout, cam if mine else None)]
         if crop_x is not None or not faces:
             return [self.fill(a, b, None, crop_x)]
         return [self.fill(s, e, faces[who]) for s, e, who in speaker(shot, self.fps)]
 
     def plan(self, vision: dict, layout: str = "auto", crop_x: float | None = None, genre: str = "auto") -> list[Scene]:
-        out: list[Scene] = []
-        for shot in vision["shots"]:
-            out += self._auto(shot, genre) if layout == "auto" and crop_x is None else self._forced(shot, layout, crop_x)
-        return out
+        if layout == "auto" and crop_x is None:
+            return self._follow(vision["shots"], vision.get("cam"), genre)
+        return [x for shot in vision["shots"] for x in self._forced(shot, layout, crop_x, vision.get("cam"))]

@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from .lexicon import STARTERS, norm
 from .media import MediaError, read_audio
 
 PUNCT = re.compile(r"^[^\w]+$")
@@ -65,6 +66,11 @@ def transcribe(path: Path, start: float, end: float, language: str | None, model
     return {"language": info.language, "words": tidy(raw, info.language not in ("ja", "zh", "th", "yue"))}
 
 
+def restarts(before: str, word: str) -> bool:
+    """Whisper oublie parfois le point entre deux phrases : « …over here Look at this ». La majuscule d'un mot courant la trahit."""
+    return word[:1].isupper() and (len(word) == 1 or word[1:2].islower()) and norm(word) in STARTERS and not re.search(r"[,;:.!?…]\W*$", before)
+
+
 def sentences(words: list[dict], max_words: int = 45) -> list[dict]:
     """Regroupe les mots en phrases : {i0, i1 (inclus), s, e, text}."""
     out, i0 = [], 0
@@ -72,7 +78,8 @@ def sentences(words: list[dict], max_words: int = 45) -> list[dict]:
         last = i == len(words) - 1
         gap = 0 if last else words[i + 1]["s"] - w["e"]
         ends = re.search(r"[.!?…][\"»”)]*$", w["w"].replace("\u00a0", ""))
-        if last or ends or gap > 1.0 or i - i0 + 1 >= max_words:
+        fresh = not last and i - i0 >= 2 and restarts(w["w"], words[i + 1]["w"])
+        if last or ends or fresh or gap > 1.0 or i - i0 + 1 >= max_words:
             out.append({"i0": i0, "i1": i, "s": words[i0]["s"], "e": w["e"],
                         "text": " ".join(x["w"] for x in words[i0:i + 1])})
             i0 = i + 1

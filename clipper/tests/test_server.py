@@ -1,17 +1,33 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
-from pantherclip import config, server
+from pantherclip import analyze, config, server
 
 client = TestClient(server.app, base_url="http://127.0.0.1")
 
 
-def test_configuration_et_cle_jamais_renvoyee():
+@pytest.fixture
+def module_claude(monkeypatch):
+    """Comme si le module d'accès à Claude se chargeait, même là où Windows le bloque."""
+    monkeypatch.setattr(analyze, "claude_problem", lambda: "")
+
+
+def test_module_claude_bloque_l_outil_marche_quand_meme(monkeypatch):
+    monkeypatch.setattr(analyze, "claude_problem", lambda: "Windows bloque un composant.")
+    client.put("/api/settings", json={"anthropic_api_key": "sk-secret"})
+    r = client.get("/api/config")
+    assert r.status_code == 200 and r.json()["settings"]["claude"] is False and r.json()["settings"]["claude_problem"].startswith("Windows")
+
+
+def test_configuration_et_cle_jamais_renvoyee(module_claude):
     r = client.put("/api/settings", json={"anthropic_api_key": "sk-secret", "clip": {"template": "impact", "caption_color": "rouge"}})
     assert r.status_code == 200 and "sk-secret" not in r.text and r.json()["has_key"]
     s = client.get("/api/config").json()["settings"]
     assert s["clip"]["template"] == "impact" and s["clip"]["caption_color"] is None
-    assert config.SETTINGS_FILE.stat().st_mode & 0o077 == 0
+    if os.name == "posix":  # Windows n'a pas ces droits : le fichier y est protégé par le dossier de l'utilisateur
+        assert config.SETTINGS_FILE.stat().st_mode & 0o077 == 0
 
 
 def test_acces_exterieur_refuse():

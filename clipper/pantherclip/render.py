@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 import wave
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -183,8 +183,16 @@ class Composer:
         self.pages = pages(said, self.style) if self.st["captions"] else []
         self.painter = CaptionPainter(self.style, self.W, self.H)
         self.hook = hook_sprite(clip.get("hook", ""), self.st["hook_style"], self.W, self.H) if self.st["hook_on"] else None
+        self.hook_y = self._hook_y()
         self.logo = self._logo() if self.st["logo"] else None
         self.zoom = self._zoom_track()
+
+    def _hook_y(self) -> float:
+        """Haut du titre, en fraction de l'image : celui de la mise en page la plus présente pendant son affichage, pour qu'il ne saute pas."""
+        usual = 0.115 if self.H > self.W else 0.05
+        shown = self.tl.src[:max(1, int((self.st["hook_seconds"] or self.tl.duration) * self.info.rate))]
+        places = [usual if s.hook_y is None else s.hook_y for s in self.scenes]
+        return Counter(places[n] for n in self.scene_of[shown]).most_common(1)[0][0]
 
     def _logo(self):
         p = config.logo_path()
@@ -314,7 +322,7 @@ class Composer:
             return
         u, v = min(1.0, t / 0.25), min(1.0, (dur - t) / 0.2)
         # L'accroche est visible dès la première image : elle sert aussi de miniature.
-        y = round(self.H * (0.115 if self.H > self.W else 0.05) - (1 - u) ** 2 * 26)
+        y = round(self.H * self.hook_y - (1 - u) ** 2 * 26)
         blend(out, self.hook, 0, y, max(0.0, v))
 
 
