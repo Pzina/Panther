@@ -119,7 +119,7 @@ def pages(words: list[dict], style: dict) -> list[dict]:
             continue
         if cur:
             length = sum(len(x["w"]) + 1 for x in cur) + len(w["w"])
-            if (len(cur) >= style["words"] or length > style["chars"] * style["lines"] or w["s"] - cur[-1]["e"] > 0.55
+            if (w.get("cut") or len(cur) >= style["words"] or length > style["chars"] * style["lines"] or w["s"] - cur[-1]["e"] > 0.55
                     or re.search(r"[.!?…]$" if len(cur) < 2 else r"[.!?…,;:]$", cur[-1]["w"].replace("\u00a0", ""))):
                 flush()
         cur.append(w)

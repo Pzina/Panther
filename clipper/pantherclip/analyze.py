@@ -15,6 +15,7 @@ import numpy as np
 
 from . import lexicon as lx
 from .config import EMOJI
+from .brief import LANGS, ask_plan, parse_local
 from .media import MediaError
 
 CRITERIA = ("hook", "flow", "value", "trend")
@@ -64,9 +65,41 @@ def _sat(x: float, k: float) -> float:
     return 1 - math.exp(-max(0.0, x) / k)
 
 
+def smoothed(env: np.ndarray, step: float = 0.05, width: float = 0.5) -> np.ndarray:
+    n = max(1, int(width / step))
+    return np.convolve(env, np.ones(n) / n, "same")
+
+
+def intensity(env: np.ndarray, s: float, e: float, step: float = 0.05) -> int:
+    """Pic de volume du passage, de 0 à 100, situé par rapport au reste de la vidéo (`env` déjà lissé)."""
+    part = env[int(s / step): max(int(s / step) + 1, int(e / step))]
+    return int(round(100 * float((env <= part.max()).mean()))) if len(part) else 0
+
+
+def teaser(sents: list[dict], a: int, b: int, env: np.ndarray, action: bool, at: int | None = None, step: float = 0.05) -> list[float]:
+    """Moment le plus fort des phrases a..b, pour l'ouverture : [début, fin] en secondes de la source."""
+    if not action:
+        # Un propos : la phrase courte la plus chargée, reprise en entier.
+        short = [n for n in ([at] if at is not None else range(a + 1, b + 1)) if a <= n <= b and 0.8 <= sents[n]["e"] - sents[n]["s"] <= 5]
+        if short:
+            n = max(short, key=lambda n: 30 * sum(lx.norm(w) in lx.EMOTION for w in sents[n]["text"].split()) + intensity(env, sents[n]["s"], sents[n]["e"]) / 4)
+            return [round(sents[n]["s"] - 0.05, 2), round(sents[n]["e"] + 0.1, 2)]
+    lo, hi = sents[a]["s"], sents[b]["e"]
+    if at is not None and a <= at <= b:
+        lo, hi = max(lo, sents[at]["s"] - 1.5), min(hi, sents[at]["e"] + 1)
+    part = env[int(lo / step): max(int(lo / step) + 1, int(hi / step))]
+    peak = lo + (int(part.argmax()) if len(part) else 0) * step
+    # Le public et le commentateur réagissent juste après l'action : on part un peu avant le pic.
+    s = max(lo, min(peak - 1.7, hi - 2.6))
+    return [round(s, 2), round(min(hi, s + 2.6), 2)]
+
+
 class LocalScorer:
-    def __init__(self, words: list[dict], sents: list[dict], env: np.ndarray, step: float = 0.05):
-        self.words, self.sents, self.env, self.step = words, sents, env, step
+    def __init__(self, words: list[dict], sents: list[dict], env: np.ndarray, step: float = 0.05, action: bool = False):
+        self.words, self.sents, self.env, self.step, self.action = words, sents, env, step, action
+        # Intensité de chaque phrase, calculée une fois : chacune figure dans de nombreux candidats.
+        loud = smoothed(env, step) if action else env
+        self.power = [intensity(loud, s["s"], s["e"], step) for s in sents] if action else []
         self.norms = [lx.norm(w["w"]) for w in words]
         # Forme lisible (avec accents) de chaque mot, pour les explications et les hashtags.
         self.shown = {n: re.sub(r"^[^\w]+|[^\w%€$]+$", "", w["w"].lower().replace("’", "'").split("'")[-1]) for n, w in zip(self.norms, words)}
@@ -182,6 +215,15 @@ class LocalScorer:
         best = [self.shown[w] for w, _ in Counter(topics).most_common(3)]
         why["trend"] = [f"thèmes porteurs : {', '.join(best)}"] if best else ["pas de thème porteur repéré"]
 
+        if self.action:  # sport, jeu : l'intensité du son et le vocabulaire de l'action comptent plus que le propos
+            power = max(self.power[a:b + 1])
+            moves = [w for w in norms if w in lx.ACTION]
+            h = 0.4 * h + 0.45 * max(0, power - 40) / 0.6 + 10 * _sat(len(moves), 1.5) + 8
+            v = 0.4 * v + 0.3 * max(0, power - 40) / 0.6 + 32 * _sat(len(moves), 2)
+            if power >= 90:
+                why["hook"] = ["pic d'intensité sonore, action probable"]
+            if moves:
+                why["value"] = [f"action citée (« {self.shown[Counter(moves).most_common(1)[0][0]]} »)"]
         scores = {c: int(min(98, max(5, round(x)))) for c, x in zip(CRITERIA, (h, f, v, t))}
         return scores, {c: ", ".join(why[c]).capitalize() for c in CRITERIA}
 
@@ -233,11 +275,11 @@ def _windows(sents: list[dict], lo: float, hi: float):
                 yield a, b
 
 
-def local_clips(words, sents, env, length: str, prompt: str, count: int) -> list[dict]:
-    lo, hi, ideal = LENGTHS[length]
+def local_clips(words, sents, env, length, prompt: str, count: int, action: bool = False) -> list[dict]:
+    lo, hi, ideal = length
     if words[-1]["e"] - words[0]["s"] < lo:
         lo = 0  # vidéo plus courte que la durée demandée : on la garde entière
-    scorer = LocalScorer(words, sents, env)
+    scorer, loud = LocalScorer(words, sents, env, action=action), smoothed(env)
     wanted = {lx.norm(w)[:6] for w in prompt.split() if len(lx.norm(w)) > 3 and lx.norm(w) not in lx.STOP}
     pool = []
     for a, b in _windows(sents, lo, hi):
@@ -259,6 +301,7 @@ def local_clips(words, sents, env, length: str, prompt: str, count: int) -> list
             "title": _shorten(body[0]["text"], 100), "hook": _shorten(punch["text"], 60),
             "description": _shorten(" ".join(s["text"] for s in body[:2]), 180),
             "hashtags": [f"#{scorer.shown[w]}" for w in top if w.isalnum()], "keywords": scorer.keywords(i0, i1), "emojis": auto_emojis(words, i0, i1),
+            "teaser": teaser(sents, c["a"], c["b"], loud, action),
         })
     return out
 
@@ -301,11 +344,10 @@ def _client(settings: dict):
     return anthropic.Anthropic(api_key=key) if key else anthropic.Anthropic()
 
 
-def _ask_claude(settings: dict, prompt: str):
+def _ask_claude(settings: dict, prompt: str, brief: bool = False, translate: bool = False):
     from typing import List
 
-    import anthropic
-    from pydantic import BaseModel, Field, ValidationError
+    from pydantic import BaseModel, Field, create_model
 
     class EmojiCue(BaseModel):
         word: str = Field(description="mot exact prononcé dans le clip")
@@ -329,14 +371,32 @@ def _ask_claude(settings: dict, prompt: str):
         keywords: List[str] = Field(description="mots exacts du clip à mettre en couleur, environ un sur huit")
         emojis: List[EmojiCue] = Field(description="un emoji toutes les 4 à 8 secondes au plus, seulement s'il est évident")
 
-    class Clips(BaseModel):
-        clips: List[Clip]
+    class Line(BaseModel):
+        sentence: int = Field(description="numéro de la phrase d'origine")
+        text: str = Field(description="sa traduction, concise, au plus aussi longue que l'original")
+
+    # Ces champs n'existent que si l'utilisateur a donné des consignes : sans elles, la demande reste celle du format de base.
+    extra: dict = {}
+    if brief:
+        extra["strong_moment"] = (int, Field(description="numéro de la phrase du moment le plus fort du clip, utilisable en ouverture"))
+        extra["skip"] = (List[int], Field(description="phrases du milieu à couper car inutiles d'après les consignes, sinon vide"))
+    if translate:
+        extra["captions"] = (List[Line], Field(description="sous-titres traduits : une entrée par phrase conservée du clip"))
+    Chosen = create_model("Clip", __base__=Clip, **extra) if extra else Clip
+    Clips = create_model("Clips", clips=(List[Chosen], ...))
+    return _call(settings, SYSTEM, prompt, Clips, "medium").clips
+
+
+def _call(settings: dict, system: str, prompt: str, schema, effort: str):
+    """Une demande à Claude, dont la réponse respecte le modèle Pydantic `schema`."""
+    import anthropic
+    from pydantic import ValidationError
 
     try:
         # Repli côté serveur si le modèle principal refuse la demande.
         with _client(settings).beta.messages.stream(
-            model=settings["model"], max_tokens=64000, system=SYSTEM,
-            output_config={"effort": "medium"}, output_format=Clips,
+            model=settings["model"], max_tokens=64000, system=system,
+            output_config={"effort": effort}, output_format=schema,
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
             messages=[{"role": "user", "content": prompt}],
         ) as stream:
@@ -353,22 +413,33 @@ def _ask_claude(settings: dict, prompt: str):
         raise MediaError("Réponse de Claude inexploitable.") from e
     if msg.stop_reason != "end_turn" or msg.parsed_output is None:
         raise MediaError(f"Réponse de Claude inexploitable ({msg.stop_reason}).")
-    return msg.parsed_output.clips
+    return msg.parsed_output
 
 
-def claude_clips(settings, words, sents, env, length, prompt, count, genre, title) -> list[dict]:
-    lo, hi, _ = LENGTHS[length]
+def claude_clips(settings, words, sents, env, length, prompt, count, genre, title, brief="", plan=None, target=None) -> list[dict]:
+    """`brief` : consignes de l'utilisateur ; `target` : langue vers laquelle traduire les sous-titres, si besoin."""
+    lo, hi, _ = length
+    action, loud = bool(plan and plan["action"]), smoothed(env)
     emojis = " ".join(sorted(e for e in ALL_EMOJIS if (EMOJI / lx.emoji_file(e)).exists()))
-    lines = "\n".join(f"[{n}] {s['s']:.0f}s-{s['e']:.0f}s {s['text']}" for n, s in enumerate(sents))
+    lines = "\n".join(f"[{n}] {s['s']:.0f}s-{s['e']:.0f}s {'(son ' + str(intensity(loud, s['s'], s['e'])) + ') ' if brief else ''}{s['text']}"
+                      for n, s in enumerate(sents))
     ask = f"\nMoments demandés par l'utilisateur, prioritaires : {prompt}" if prompt else ""
     request = (
         f"<transcription>\n{lines}\n</transcription>\n\nVidéo : {title}\nGenre : {GENRES.get(genre, genre)}{ask}\n\n"
         f"Propose jusqu'à {count} clips sans chevauchement, chacun entre {lo} et {hi} secondes (vérifie avec les horodatages). "
-        f"Mieux vaut moins de clips que des clips faibles. Rédige titres, accroches et légendes dans la langue de la vidéo, "
+        f"Mieux vaut moins de clips que des clips faibles. Rédige titres, accroches et légendes {'en ' + LANGS[plan['language']] if plan and plan['language'] else 'dans la langue de la vidéo'}, "
         f"et les explications des notes en français.\nEmojis utilisables : {emojis}")
+    if brief:
+        request += (
+            f"\n\n<consignes>\n{brief}\n</consignes>\nCes consignes de l'utilisateur priment sur tes critères habituels pour le choix des passages, "
+            "le découpage, le ton des titres et des accroches ; tiens-en compte dans les notes. « son » indique l'intensité sonore de 0 à 100 : "
+            "en sport ou en jeu, un pic signale souvent une action forte. Tu ne vois pas les images : n'affirme que ce que la transcription permet de savoir.")
+    if target:
+        request += (f"\nTraduis les sous-titres en {LANGS[target]} dans `captions`, phrase par phrase, avec le vocabulaire courant du domaine. "
+                    "`keywords` et `emojis` citent alors des mots de cette traduction.")
     scorer = LocalScorer(words, sents, env)
     out = []
-    for c in _ask_claude(settings, request):
+    for c in _ask_claude(settings, request, bool(brief), bool(target)):
         a, b = max(0, c.start), min(len(sents) - 1, c.end)
         if b < a:
             continue
@@ -386,40 +457,71 @@ def claude_clips(settings, words, sents, env, length, prompt, count, genre, titl
             if hit is not None:
                 cues[hit] = cue.emoji
                 used.add(hit)
+        more: dict = {}
+        if brief:
+            skip = {n for n in c.skip if a < n < b}
+            if len(skip) < (b - a) * 0.7:  # au-delà, il ne resterait plus un clip cohérent
+                more["edits"] = {str(i): {"off": True} for n in sorted(skip) for i in range(sents[n]["i0"], sents[n]["i1"] + 1)}
+        if target:
+            text = {n.sentence: " ".join(n.text.split()) for n in c.captions if a <= n.sentence <= b and n.text.strip()}
+            more["translation"] = {
+                "lang": target, "lines": [{"i0": sents[n]["i0"], "i1": sents[n]["i1"], "text": t} for n, t in sorted(text.items())],
+                "keywords": sorted(w for w in wanted if w not in lx.STOP),
+                "emojis": {lx.norm(q.word): q.emoji for q in c.emojis if (EMOJI / lx.emoji_file(q.emoji)).exists()}}
         scores = {k: int(min(100, max(0, getattr(c, k)))) for k in CRITERIA}
         out.append({
             "i0": i0, "i1": i1, "s": sents[a]["s"], "e": sents[b]["e"], "scores": scores, "score": total(scores),
             "why": {k: getattr(c, f"{k}_why") for k in CRITERIA}, "title": c.title, "hook": c.hook_text,
             "description": c.description, "hashtags": ["#" + h.lstrip("#").replace(" ", "") for h in c.hashtags[:6]],
             "keywords": kw or scorer.keywords(i0, i1), "emojis": cues,
+            "teaser": teaser(sents, a, b, loud, action, c.strong_moment if brief else None), **more,
         })
     return dedupe(out, count)
 
 
 ALL_EMOJIS = list(lx.EMOJI_STEMS) + (
-    "✅ 😎 🙌 👏 👇 👉 💥 ✨ 💯 🤔 😮 🤷 😤 🥇 ⭐ 📊 🛑 💸 🏦 🍕 🍷 🎤 📸 ⚡ 🌱 🧪 🩺 😍 🥶 🤮 🧐 😈 👻 💣 🪤 🧨 🛠️ 📣 🔍 🎓").split()
+    "✅ 😎 🙌 👏 👇 👉 💥 ✨ 💯 🤔 😮 🤷 😤 🥇 ⭐ 📊 🛑 💸 🏦 🍕 🍷 🎤 📸 ⚡ 🌱 🧪 🩺 😍 🥶 🤮 🧐 😈 👻 💣 🪤 🧨 🛠️ 📣 🔍 🎓 🏀").split()
 
 
-def find_clips(settings, transcript, env, opts, title) -> tuple[list[dict], str, str | None]:
-    """Renvoie (clips triés par score, moteur utilisé, avertissement éventuel)."""
+def find_clips(settings, transcript, env, opts, title) -> dict:
+    """Renvoie {clips (triés par score), engine, warning, plan (None sans consignes)}."""
     from .transcribe import sentences
 
     words = transcript["words"]
     if len(words) < 5:
         raise MediaError("Aucune parole détectée : l'outil s'appuie sur ce qui est dit pour choisir les passages.")
-    sents = sentences(words)
-    count = int(opts.get("count") or 0) or auto_count((words[-1]["e"] - words[0]["s"]) / 60)
-    length, prompt = opts.get("length", "auto"), (opts.get("prompt") or "").strip()
-    warning = None
-    if opts.get("engine", "auto") != "local" and claude_available(settings):
+    brief, prompt = (opts.get("brief") or "").strip(), (opts.get("prompt") or "").strip()
+    claude = opts.get("engine", "auto") != "local" and claude_available(settings)
+    warnings, plan = [], None
+    if brief:
         try:
-            clips = claude_clips(settings, words, sents, env, length, prompt, count, opts.get("genre", "auto"), title)
-            if clips:
-                return clips, "claude", None
-            warning = "Claude n'a retenu aucun passage ; l'analyse locale a pris le relais."
+            plan = ask_plan(settings, brief, _call) if claude else parse_local(brief)
         except MediaError as e:
-            warning = f"{e} L'analyse locale a pris le relais."
-    clips = local_clips(words, sents, env, length, prompt, count)
+            warnings.append(f"{e} L'analyse locale a pris le relais.")
+            plan, claude = parse_local(brief), False
+
+    # Des phrases plus courtes permettent de couper et de traduire plus finement.
+    sents = sentences(words, 20) if plan else sentences(words)
+    count = (plan and plan["count"]) or int(opts.get("count") or 0) or auto_count((words[-1]["e"] - words[0]["s"]) / 60)
+    length = LENGTHS[opts.get("length", "auto")]
+    if plan and plan["length"]:
+        lo, hi = plan["length"]
+        length = (lo, hi, (lo + hi) / 2)
+    target = plan["language"] if plan and plan["language"] != transcript.get("language") else None
+
+    if claude:
+        try:
+            clips = claude_clips(settings, words, sents, env, length, prompt, count, opts.get("genre", "auto"), title, brief, plan, target)
+            if clips:
+                return {"clips": clips, "engine": "claude", "warning": None, "plan": plan}
+            warnings.append("Claude n'a retenu aucun passage ; l'analyse locale a pris le relais.")
+        except MediaError as e:
+            warnings.append(f"{e} L'analyse locale a pris le relais.")
+    clips = local_clips(words, sents, env, length, prompt, count, bool(plan and plan["action"]))
     if not clips:
         raise MediaError("Aucun passage ne correspond à la durée demandée. Essayez la durée automatique.")
-    return sorted(clips, key=lambda c: -c["score"]), "local", warning
+    if target:
+        label = f"Textes en {LANGS[target]}"
+        plan["applied"] = [x for x in plan["applied"] if x != label]
+        plan["ignored"].append(f"{label} : la vidéo est dans une autre langue et la traduction demande Claude (voir Réglages)")
+    return {"clips": sorted(clips, key=lambda c: -c["score"]), "engine": "local", "warning": " ".join(warnings) or None, "plan": plan}

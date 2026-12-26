@@ -41,6 +41,9 @@ CLIP_DEFAULTS = {
     "remove_fillers": True,
     "auto_zoom": True,
     "logo": True,
+    "pace": "normal",
+    "cold_open": False,  # ouvrir sur le moment le plus fort, puis dérouler le clip
+    "translate": True,  # sans effet tant qu'aucune traduction n'a été demandée
 }
 
 SETTINGS_DEFAULTS = {

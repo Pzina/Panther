@@ -135,6 +135,8 @@ class Reframer:
 
     def _auto(self, shot: dict, genre: str) -> list[Scene]:
         a, b, faces = shot["a"], shot["b"], shot["faces"]
+        if genre == "action":  # plan large de terrain : ne pas cadrer un spectateur ou un joueur au hasard
+            faces = [f for f in faces if f["h"] > 0.13]
         target, source = self.W / self.H, self.sw / self.sh
         if not faces:
             return [self.fill(a, b, None) if abs(source / target - 1) < 0.25 else self.fit(a, b)]

@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import analyze, captions, config
 from .media import MediaError
+from .options import clean_settings
 from .reframe import LAYOUTS
 from .store import VIDEO_EXT, Store
 
@@ -97,28 +98,9 @@ def delete_logo():
     return public_settings()
 
 
-def clean_settings(s: dict) -> dict:
-    """Ne garde que des réglages connus et dans leurs bornes."""
-    out = {k: v for k, v in s.items() if k in config.CLIP_DEFAULTS}
-    allowed = {"aspect": config.ASPECTS, "layout": LAYOUTS, "template": captions.TEMPLATES, "hook_style": captions.HOOK_STYLES}
-    for k, values in allowed.items():
-        if k in out and out[k] not in values:
-            del out[k]
-    if out.get("font") not in captions.FONT_FILES and "font" in out:
-        out["font"] = None
-    for k in ("caption_color", "highlight_color"):
-        if out.get(k) and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(out[k])):
-            out[k] = None
-    for k, lo, hi in (("caption_size", 0.5, 2), ("caption_y", 0.05, 0.95), ("crop_x", 0, 1), ("hook_seconds", 0, 600), ("max_words", 1, 10)):
-        if out.get(k) is not None:
-            try:
-                out[k] = min(hi, max(lo, float(out[k])))
-            except (TypeError, ValueError):
-                del out[k]
-    return out
-
-
 # ---- projets
+
+BRIEF_MAX = 6000
 
 @app.put("/api/uploads")
 async def upload(request: Request, name: str):
@@ -148,7 +130,7 @@ def create(body: dict = Body(...)):
         "length": o.get("length") if o.get("length") in analyze.LENGTHS else "auto",
         "genre": o.get("genre") if o.get("genre") in analyze.GENRES else "auto",
         "language": o["language"] if re.fullmatch(r"[a-z]{2,3}", str(o.get("language") or "")) else None,
-        "prompt": str(o.get("prompt") or "")[:500], "engine": "local" if o.get("engine") == "local" else "auto",
+        "prompt": str(o.get("prompt") or "")[:500], "brief": str(o.get("brief") or "").strip()[:BRIEF_MAX], "engine": "local" if o.get("engine") == "local" else "auto",
         "count": min(40, max(0, int(o.get("count") or 0))), "start": max(0.0, float(o.get("start") or 0)), "end": max(0.0, float(o.get("end") or 0)),
     }
     return store.create(opts, str(body.get("url") or "").strip(), str(body.get("path") or ""), str(body.get("upload") or ""))
@@ -185,6 +167,13 @@ def retry(pid: str):
             store.save(p)
         store.enqueue(1, "project", pid)
     return p
+
+
+@app.post("/api/projects/{pid}/brief")
+def rebrief(pid: str, body: dict = Body(...)):
+    """Refait les clips avec d'autres consignes, sans réimporter ni retranscrire la vidéo."""
+    engine = body.get("engine") if body.get("engine") in ("auto", "local") else None
+    return store.redo(pid, str(body.get("brief") or "").strip()[:BRIEF_MAX], engine)
 
 
 @app.get("/api/projects/{pid}/poster")
@@ -226,6 +215,14 @@ def merge(clip: dict, body: dict, n_words: int) -> dict:
             if row:
                 edits[str(i)] = row
         c["edits"] = edits
+    if "lines" in body and c.get("translation"):
+        for line, text in zip(c["translation"]["lines"], body["lines"]):
+            line["text"] = " ".join(str(text).split())[:400]
+    if isinstance(body.get("teaser"), list) and len(body["teaser"]) == 2:
+        s, e = (float(x) for x in body["teaser"])
+        if not 0 <= s < e <= s + 15:
+            raise MediaError("Le moment fort doit durer moins de 15 secondes.")
+        c["teaser"] = [round(s, 2), round(e, 2)]
     return c
 
 

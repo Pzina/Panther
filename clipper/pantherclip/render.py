@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import wave
@@ -17,6 +18,7 @@ from . import config, lexicon
 from .captions import CaptionPainter, blend, hook_sprite, pages, premultiplied, style_of
 from .media import SR, Info, MediaError, ffmpeg, read_audio, read_frames
 from .reframe import Reframer, Scene
+from .transcribe import tidy
 
 LEAD, TAIL = 0.12, 0.30  # marge autour des paroles, en secondes
 
@@ -39,7 +41,7 @@ def clip_words(transcript: dict, clip: dict) -> list[dict]:
 class Timeline:
     """Correspondance entre la vidéo source et le clip monté, calée sur la grille d'images."""
 
-    def __init__(self, words: list[dict], settings: dict, env: np.ndarray, info: Info, env_step: float = 0.05):
+    def __init__(self, words: list[dict], settings: dict, env: np.ndarray, info: Info, teaser: list | None = None, env_step: float = 0.05):
         kept = [k for k, w in enumerate(words) if not w["off"]]
         if not kept:
             raise MediaError("Tous les mots du clip sont supprimés.")
@@ -52,6 +54,9 @@ class Timeline:
         mask = np.ones(self.count, bool)
         voiced = [env[int(w["s"] / env_step):int(w["e"] / env_step) + 1] for w in words]
         loud = float(np.median(np.concatenate(voiced))) if any(len(v) for v in voiced) else 0.0
+
+        # Un blanc plus long que `pause` est réduit à ces deux marges.
+        pause, after, before = (0.22, 0.07, 0.06) if settings.get("pace") == "rapide" else (0.45, 0.14, 0.10)
 
         def cut(s: float, e: float):
             a, b = round((s - self.start) * self.fps), round((e - self.start) * self.fps)
@@ -67,26 +72,73 @@ class Timeline:
             s, e = words[p]["e"], words[q]["s"]
             if q - p > 1:
                 cut(s + 0.04, e - 0.04)
-            elif settings["remove_pauses"] and e - s > 0.45:
+            elif settings["remove_pauses"] and e - s > pause:
                 gap = env[int(s / env_step) + 1:int(e / env_step)]
                 # Un blanc bruyant (rire, applaudissements, action) est conservé.
                 if not len(gap) or float(gap.mean()) < 0.45 * loud:
-                    cut(s + 0.14, e - 0.10)
+                    cut(s + after, e - before)
         if not mask.any():
             mask[0] = True
         self.mask = mask
-        self.src = np.nonzero(mask)[0]
+        self.lead = self._lead(teaser) if settings.get("cold_open") and teaser else np.zeros(0, int)
+        self.src = np.concatenate([self.lead, np.nonzero(mask)[0]])
         self.duration = len(self.src) / self.fps
-        self._out = np.concatenate([[0], np.cumsum(mask)]) / self.fps
+        self._out = (len(self.lead) + np.concatenate([[0], np.cumsum(mask)])) / self.fps
         self.words = [{**w, "s": self.at(w["s"]), "e": max(self.at(w["e"]), self.at(w["s"]) + 0.04)} for w in words if not w["off"]]
+        if len(self.lead):
+            self.words[0]["cut"] = True  # les sous-titres ne s'enchaînent pas par-dessus la reprise
+            spans = [(w, (w["s"] - self.start) * self.fps, (w["e"] - self.start) * self.fps) for w in words if not w["off"]]
+            opening = [{**w, "lead": True, "s": float(np.searchsorted(self.lead, a)) / self.fps, "e": float(np.searchsorted(self.lead, b)) / self.fps}
+                       for w, a, b in spans if self.lead[0] <= (a + b) / 2 <= self.lead[-1]]
+            self.words = [w for w in opening if w["e"] > w["s"]] + self.words
+
+    def _lead(self, teaser: list) -> np.ndarray:
+        """Images du moment fort jouées en ouverture ; vide s'il est déjà au début du clip ou hors du clip."""
+        a, b = (int(round((t - self.start) * self.fps)) for t in teaser)
+        a, b = max(0, a), min(self.count, b)
+        frames = a + np.nonzero(self.mask[a:b])[0] if b > a else np.zeros(0, int)
+        if len(frames) < 0.6 * self.fps or self.mask[:a].sum() < 1.5 * self.fps:
+            return np.zeros(0, int)
+        return frames
 
     def at(self, t: float) -> float:
         """Temps source -> temps dans le clip."""
         return float(self._out[int(np.clip(round((t - self.start) * self.fps), 0, self.count))])
 
     def runs(self) -> list[tuple[int, int]]:
-        d = np.diff(np.concatenate([[0], self.mask.astype(np.int8), [0]]))
-        return list(zip(np.nonzero(d == 1)[0].tolist(), np.nonzero(d == -1)[0].tolist()))
+        """Suites d'images consécutives de la source, dans l'ordre du montage."""
+        return [(int(r[0]), int(r[-1]) + 1) for r in np.split(self.src, np.nonzero(np.diff(self.src) != 1)[0] + 1)]
+
+
+def translated(words: list[dict], translation: dict) -> list[dict]:
+    """Remplace les mots prononcés par la traduction, étalée sur la durée de chaque phrase montée."""
+    kws, emo = set(translation.get("keywords", [])), dict(translation.get("emojis", {}))
+    out, covered = [], set()
+    for line in translation["lines"]:
+        size = line["i1"] - line["i0"] + 1
+        covered.update(range(line["i0"], line["i1"] + 1))
+        tokens = tidy([(" " + t, 0, 0) for t in re.split(r"[ \t\r\n]+", line["text"]) if t])
+        for lead in (True, False):
+            said = [w for w in words if line["i0"] <= w["i"] <= line["i1"] and bool(w.get("lead")) == lead]
+            shown = tokens
+            if lead and said:  # l'ouverture prend souvent la phrase en cours : même portion de la traduction
+                a, b = ((said[0]["i"] - line["i0"]) / size, (said[-1]["i"] + 1 - line["i0"]) / size)
+                shown = tokens[int(round(a * len(tokens))):int(round(b * len(tokens)))]
+            elif len(said) * 2 < size:  # phrase surtout coupée au montage
+                continue
+            if not said or not shown:
+                continue
+            s, e = said[0]["s"], said[-1]["e"]
+            ends = np.cumsum([len(t["w"]) + 1.5 for t in shown])
+            for n, t in enumerate(shown):
+                key = lexicon.norm(t["w"])
+                out.append({"i": -1, "w": t["w"], "s": s + (e - s) * float(ends[n - 1] / ends[-1] if n else 0), "e": s + (e - s) * float(ends[n] / ends[-1]),
+                            "kw": key in kws, "emoji": emo.get(key), "cut": n == 0})
+    return sorted(out + [w for w in words if w["i"] not in covered], key=lambda w: w["s"])
+
+
+def make_timeline(transcript: dict, clip: dict, env: np.ndarray, info: Info) -> Timeline:
+    return Timeline(clip_words(transcript, clip), clip["settings"], env, info, clip.get("teaser"))
 
 
 class Composer:
@@ -94,7 +146,7 @@ class Composer:
                  timeline: Timeline | None = None):
         self.info, self.clip, self.st = info, clip, clip["settings"]
         self.W, self.H = config.ASPECTS[self.st["aspect"]]
-        self.tl = timeline or Timeline(clip_words(transcript, clip), self.st, env, info)
+        self.tl = timeline or make_timeline(transcript, clip, env, info)
         vision = vision or {"shots": [{"a": 0, "b": self.tl.count, "faces": []}]}
         self.scenes = Reframer(info.width, info.height, self.W, self.H, info.rate).plan(
             vision, self.st["layout"], self.st["crop_x"], genre)
@@ -102,7 +154,10 @@ class Composer:
         for n, s in enumerate(self.scenes):
             self.scene_of[s.a:s.b] = n
         self.style = style_of(self.st)
-        self.pages = pages(self.tl.words, self.style) if self.st["captions"] else []
+        said = self.tl.words
+        if clip.get("translation") and self.st.get("translate", True):
+            said = translated(said, clip["translation"])
+        self.pages = pages(said, self.style) if self.st["captions"] else []
         self.painter = CaptionPainter(self.style, self.W, self.H)
         self.hook = hook_sprite(clip.get("hook", ""), self.st["hook_style"], self.W, self.H) if self.st["hook_on"] else None
         self.logo = self._logo() if self.st["logo"] else None
@@ -126,7 +181,7 @@ class Composer:
         z = np.ones(n)
         if not self.st["auto_zoom"]:
             return z
-        jumps = set((np.nonzero(np.diff(self.tl.src) > 1)[0] + 1).tolist())
+        jumps = set((np.nonzero(np.diff(self.tl.src) != 1)[0] + 1).tolist())
         jumps |= set((np.nonzero(np.diff(self.scene_of[self.tl.src]))[0] + 1).tolist())
         fps, marks, prev = self.info.rate, [], None
         for w in self.tl.words:
@@ -135,7 +190,7 @@ class Composer:
             prev = w
         levels, last, level = [(0, 0)], 0, 0
         for m in sorted(set(marks) | jumps):
-            if m - last >= 2.4 * fps:
+            if m - last >= (1.5 if self.st.get("pace") == "rapide" else 2.4) * fps:
                 level = 1 - level
                 levels.append((m, level))
                 last = m
@@ -166,6 +221,9 @@ class Composer:
                     out[y - 2:y + 2, x:x + w] = 12
                 if x:
                     out[y:y + h, x - 2:x + 2] = 12
+        after = k - len(self.tl.lead)
+        if len(self.tl.lead) and 0 <= after < 4:  # éclair bref : on comprend que le clip repart du début
+            out = cv2.addWeighted(out, 1, np.full_like(out, 255), (0.5, 0.35, 0.2, 0.08)[after], 0)
         self._captions(out, t, scene, still)
         if self.hook is not None:
             self._hook(out, t)
@@ -234,6 +292,18 @@ def preview(path, info: Info, clip: dict, transcript: dict, env, vision, genre: 
     return c.frame(k, src, still=True)
 
 
+def source_frames(path, info: Info, tl: Timeline):
+    """Images de la source dans l'ordre du montage : l'ouverture, puis le clip."""
+    passes = [(0, tl.count, tl.mask)]
+    if len(tl.lead):
+        a, b = int(tl.lead[0]), int(tl.lead[-1]) + 1
+        passes.insert(0, (a, b - a, tl.mask[a:b]))
+    for first, count, mask in passes:
+        for n, src in enumerate(read_frames(path, info, tl.start + first / info.rate, count, info.width, info.height)):
+            if mask[n]:
+                yield src
+
+
 def cut_audio(path, tl: Timeline) -> np.ndarray:
     """Son du clip monté ; courts fondus à chaque coupe pour éviter les clics."""
     audio = read_audio(path, tl.start, tl.count / tl.fps)
@@ -276,14 +346,13 @@ def render(path, info: Info, clip: dict, transcript: dict, env, vision, genre: s
                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart",
                "-t", f"{tl.duration:.4f}", str(tmp)]
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
-        frames = read_frames(path, info, tl.start, tl.count, info.width, info.height)
+        frames = source_frames(path, info, tl)
         k, thumb = 0, None
         try:
             workers = min(6, os.cpu_count() or 2)
             with ThreadPoolExecutor(workers) as pool:
                 queue: deque = deque()
-                kept = (src for n, src in enumerate(frames) if tl.mask[n])
-                for j, src in enumerate(kept):
+                for j, src in enumerate(frames):
                     queue.append(pool.submit(c.frame, j, src))
                     while len(queue) > workers * 2 or (queue and j == total - 1):
                         img = queue.popleft().result()
@@ -296,9 +365,15 @@ def render(path, info: Info, clip: dict, transcript: dict, env, vision, genre: s
             p.stdin.close()
         except BrokenPipeError:
             pass
+        except BaseException:  # montage annulé : sans cela, ffmpeg attendrait la suite indéfiniment
+            p.kill()
+            p.wait()
+            log.close()
+            tmp.unlink(missing_ok=True)
+            raise
         finally:
             frames.close()
-            code = p.wait()
+        code = p.wait()
         if code:
             log.seek(0)
             tmp.unlink(missing_ok=True)

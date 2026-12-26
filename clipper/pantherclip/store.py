@@ -44,6 +44,7 @@ class Store:
             if p["status"] in BUSY:
                 p.update(status="error", error="Traitement interrompu à la fermeture. Relancez-le pour reprendre.")
             for c in p.get("clips", []):
+                c["settings"] = {**config.CLIP_DEFAULTS, **c["settings"]}  # réglages apparus depuis
                 if c["render"]["status"] in ("queued", "running"):
                     c["render"].update(status="error", error="Rendu interrompu à la fermeture.")
             self.projects[p["id"]] = p
@@ -75,6 +76,9 @@ class Store:
 
     def info(self, p: dict) -> media.Info:
         return media.Info(**p["info"])
+
+    def genre(self, p: dict) -> str:
+        return "action" if (p.get("plan") or {}).get("action") else p["opts"].get("genre", "auto")
 
     def transcript(self, pid: str) -> dict:
         return json.loads((self.dir(pid) / "transcript.json").read_text("utf-8"))
@@ -111,6 +115,17 @@ class Store:
         folder.mkdir(parents=True, exist_ok=True)
         with self.lock:
             self.projects[pid] = p
+            self.save(p)
+        self.enqueue(1, "project", pid)
+        return p
+
+    def redo(self, pid: str, brief: str, engine: str | None = None) -> dict:
+        with self.lock:
+            p = self.get(pid)
+            if p["status"] != "ready":
+                raise MediaError("Attendez la fin du traitement en cours.")
+            p["opts"].update(brief=brief, engine=engine or p["opts"].get("engine", "auto"))
+            p.update(status="queued", progress=0, error=None, warning=None, plan=None, clips=[])
             self.save(p)
         self.enqueue(1, "project", pid)
         return p
@@ -207,16 +222,19 @@ class Store:
         if not (folder / "volume.npy").exists():
             np.save(folder / "volume.npy", media.loudness_envelope(src, info.duration))
         env = self.env(pid)
-        found, engine, warning = analyze.find_clips(settings, tr, env, p["opts"], p["title"])
+        res = analyze.find_clips(settings, tr, env, p["opts"], p["title"])
+        plan = res["plan"]
+        shutil.rmtree(folder / "clips", ignore_errors=True)  # rendus d'un passage précédent
         clips = []
-        for c in found:
-            st = {**settings["clip"], **{k: v for k, v in p["opts"].items() if k in ("aspect", "template", "layout") and v}}
+        for c in res["clips"]:
+            st = {**settings["clip"], **{k: v for k, v in p["opts"].items() if k in ("aspect", "template", "layout") and v}, **(plan["settings"] if plan else {})}
             clips.append({**{k: c[k] for k in ("i0", "i1", "title", "hook", "description", "hashtags", "keywords", "emojis", "scores", "why", "score")},
                           "id": secrets.token_hex(4), "start": round(c["s"], 2), "end": round(c["e"], 2),
-                          "grades": {k: analyze.grade(v) for k, v in c["scores"].items()}, "settings": st, "edits": {},
+                          "grades": {k: analyze.grade(v) for k, v in c["scores"].items()}, "settings": st, "edits": c.get("edits", {}),
+                          "teaser": c["teaser"], "translation": c.get("translation"),
                           "render": {"status": "idle", "progress": 0, "error": None, "version": 0, "duration": round(c["e"] - c["s"], 2), "layouts": []}})
         with self.lock:
-            p.update(clips=clips, engine=engine, warning=warning, status="ready", progress=1)
+            p.update(clips=clips, engine=res["engine"], warning=res["warning"], plan=plan, status="ready", progress=1)
             self.save(p)
         for c in clips:
             self.queue_render(pid, c["id"], 1)
@@ -247,19 +265,19 @@ class Store:
 
         def progress(lo: float, hi: float):
             def f(v: float):
-                if pid not in self.projects:
-                    raise Cancelled
+                if pid not in self.projects or not any(c is clip for c in p["clips"]):
+                    raise Cancelled  # projet supprimé ou clips refaits avec d'autres consignes
                 clip["render"]["progress"] = round(lo + (hi - lo) * v, 3)
             return f
 
         tr, env, info, src = self.transcript(pid), self.env(pid), self.info(p), self.source(p)
         if not src.exists():
             raise MediaError(f"Vidéo source introuvable : {src}")
-        tl = render.Timeline(render.clip_words(tr, snap), snap["settings"], env, info)
+        tl = render.make_timeline(tr, snap, env, info)
         v = self.vision(p, tl, progress(0, 0.15))
         # Un fichier par version : sous Windows, on ne peut pas remplacer une vidéo ouverte dans le navigateur.
         folder, version = self.dir(pid) / "clips", snap["render"]["version"] + 1
-        res = render.render(src, info, snap, tr, env, v, p["opts"].get("genre", "auto"), folder / f"{cid}-{version}.mp4", progress(0.15, 1))
+        res = render.render(src, info, snap, tr, env, v, self.genre(p), folder / f"{cid}-{version}.mp4", progress(0.15, 1))
         with self.lock:
             r = clip["render"]
             r.update(version=version, **res)
@@ -278,11 +296,11 @@ class Store:
 
         p = self.get(pid)
         tr, env, info = self.transcript(pid), self.env(pid), self.info(p)
-        tl = render.Timeline(render.clip_words(tr, draft), draft["settings"], env, info)
+        tl = render.make_timeline(tr, draft, env, info)
         v = self.vision(p, tl)
         if word is not None and draft["i0"] <= word <= draft["i1"]:
             t = tl.at(tr["words"][word]["s"]) + 0.05
-        img = render.preview(self.source(p), info, draft, tr, env, v, p["opts"].get("genre", "auto"), t)
+        img = render.preview(self.source(p), info, draft, tr, env, v, self.genre(p), t)
         k = 640 / max(img.shape[:2])
         img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])[1].tobytes(), tl.duration, t

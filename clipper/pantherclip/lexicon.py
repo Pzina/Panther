@@ -65,6 +65,12 @@ sleep mindset psychology dating relationship productivity career game politics c
 school future technology
 """)
 
+ACTION = _set("""
+dunk dunks dunke smash block blocks bloque contre contres clutch buzzer shot shots shoot shoots tir tirs panier paniers three threes
+trois-points steal steals interception interceptions assist assists passe passes rebound rebond rebonds crossover layup slam
+alley-oop poster score scores marque scored but buts goal goals winner wins gagne victoire overtime prolongation record finish comeback
+""")
+
 HOOKS = [
     (r"\b(savez-vous|sais-tu|saviez-vous|est-ce que|pourquoi|comment|qu'est-ce|et si|imagin\w+)\b", "question ou mise en situation"),
     (r"\b(did you know|have you ever|what if|imagine|why|how to|how do)\b", "question ou mise en situation"),

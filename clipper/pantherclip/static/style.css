@@ -101,3 +101,14 @@ dialog form { display: grid; gap: 16px; }
   .grades { grid-template-columns: 1fr 1fr; } .ed, .drop { grid-template-columns: minmax(0, 1fr); } .stage { position: static; } .stage .vid { max-width: 280px; margin: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.brief { display: grid; gap: 8px; }
+.brief textarea { min-height: 112px; }
+.check { display: flex; gap: 8px; align-items: center; }
+.report { margin: 0 0 24px; }
+.report summary { cursor: pointer; font-weight: 600; }
+.report[open] summary { margin-bottom: 14px; }
+.report ul { margin: 6px 0 16px; padding-left: 18px; }
+.report li { margin: 3px 0; overflow-wrap: anywhere; }
+#rebrief { display: grid; gap: 12px; }
+@media (max-width: 640px) { .report .two { grid-template-columns: 1fr; } }

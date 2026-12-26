@@ -137,7 +137,9 @@ def test_analyse_locale_prefere_le_passage_fort():
     a = make_words(faible)
     b = make_words(fort, a[-1]["e"] + 2)
     words = a + b
-    clips, engine, _ = analyze.find_clips({}, {"words": words}, env(), {"engine": "local", "length": "0-30"}, "t")
+    r = analyze.find_clips({}, {"words": words}, env(), {"engine": "local", "length": "0-30"}, "t")
+    clips, engine = r["clips"], r["engine"]
+    assert r["plan"] is None
     assert engine == "local" and clips[0]["i0"] == len(a) and clips[0]["score"] > 70
     assert all(c["score"] < clips[0]["score"] - 15 for c in clips[1:])
     assert not any(analyze.overlap(x, y) > 0.25 for x in clips for y in clips if x is not y)
@@ -151,5 +153,5 @@ def test_repli_si_claude_echoue(monkeypatch):
 
     monkeypatch.setattr(analyze, "_ask_claude", boom)
     words = make_words("Voici un secret important. " * 12)
-    clips, engine, warning = analyze.find_clips({}, {"words": words}, env(), {}, "t")
-    assert clips and engine == "local" and warning.startswith("Panne.")
+    r = analyze.find_clips({}, {"words": words}, env(), {}, "t")
+    assert r["clips"] and r["engine"] == "local" and r["warning"].startswith("Panne.")

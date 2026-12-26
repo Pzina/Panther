@@ -29,14 +29,33 @@ le modèle vocal (environ 500 Mo).
 
 Formats : 9:16, 1:1, 4:5 et 16:9, en MP4 1080p.
 
+## Consignes de montage
+
+Le champ **Consignes de montage** accepte une phrase (« Pas d'emojis ») ou un brief complet, en français ou dans une autre langue.
+Laissé vide, il ne change rien : le format de base s'applique. Dans un projet terminé, **Refaire les clips** applique d'autres
+consignes sans retranscrire la vidéo.
+
+Chaque projet affiche ce qui a été pris en compte et ce qui ne l'a pas été.
+
+| | Sans Claude | Avec Claude |
+|---|---|---|
+| Emojis, sous-titres, accroche, zooms, couleurs, taille, format, durée, nombre de clips, rythme | oui | oui |
+| Ouvrir sur le moment le plus fort, priorité à l'action (sport, jeu) | d'après le son et le vocabulaire | aussi d'après le sens |
+| Ton, choix éditoriaux, passages à éviter | non | oui |
+| Sous-titres et textes traduits (« contenu en français » sur une vidéo en anglais) | non | oui, modifiables dans l'éditeur |
+
+L'outil ne voit pas l'action à l'image : il repère un dunk par le commentaire et les pics de volume, pas en le reconnaissant.
+Il n'ajoute ni voix off, ni musique, ni images venues d'ailleurs.
+
 ## Analyse par Claude (conseillée)
 
 Sans rien configurer, une analyse locale choisit et note les clips à partir d'indices de langage et de rythme (français et anglais).
-Avec Claude, la transcription entière est comprise : meilleurs passages, titres et accroches rédigés, recherche de moments précis.
+Avec Claude, la transcription entière est comprise : meilleurs passages, titres et accroches rédigés, recherche de moments précis,
+consignes détaillées et traduction.
 
     ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 
-Vous pouvez aussi coller une clé API dans **Réglages**. Seul le texte de la transcription est envoyé, jamais la vidéo.
+Vous pouvez aussi coller une clé API dans **Réglages**. Seuls le texte de la transcription et vos consignes sont envoyés, jamais la vidéo.
 L'usage est facturé par Anthropic, de l'ordre de quelques dizaines de centimes par heure de vidéo. Le modèle par défaut
 (`claude-opus-5-6`) exige une conservation des données de 30 jours ; il se change avec la clé `model` de `data/settings.json`.
 
@@ -57,6 +76,7 @@ L'usage est facturé par Anthropic, de l'ordre de quelques dizaines de centimes 
 |---|---|
 | `store.py` | projets et file de travaux |
 | `transcribe.py`, `analyze.py`, `lexicon.py` | transcription, choix et notation |
+| `brief.py`, `options.py` | consignes et validation des réglages |
 | `vision.py`, `reframe.py` | plans, visages, mise en page |
 | `captions.py`, `render.py` | sous-titres et montage |
 | `server.py`, `static/` | API locale et interface |

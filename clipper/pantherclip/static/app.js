@@ -30,13 +30,27 @@ function bindTpl(root, cb) {
   $$("[data-tpl]", root).forEach(b => b.onclick = () => { $$("[data-tpl]", root).forEach(x => x.setAttribute("aria-pressed", x === b)); cb(b.dataset.tpl); });
 }
 
+/* ---------- consignes de montage */
+function briefField(text, keep) {
+  return `<div class="brief"><label class="f"><span>Consignes de montage (facultatif)</span>
+    <textarea name="brief" rows="5" maxlength="6000" placeholder="Ex. : Pas d'emojis. Clips de moins de 30 secondes. Commencer par l'action la plus forte.">${esc(text)}</textarea></label>
+    <p class="muted small">Une phrase ou un brief complet, dans la langue de votre choix. Laissez vide pour garder le format de base.${cfg.settings.claude ? "" : " Sans Claude, seules les demandes simples sont comprises (emojis, sous-titres, couleurs, durée, format, rythme…) ; la traduction et les briefs détaillés demandent de le connecter dans les Réglages."}</p>
+    ${keep ? `<label class="check small"><input type="checkbox" id="keep" ${text ? "checked" : ""}><span>Garder ces consignes pour les prochaines vidéos</span></label>` : ""}</div>`;
+}
+function briefReport(p) {
+  const P = p.plan, li = a => `<ul>${a.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  return `<details class="panel report" ${P?.ignored.length ? "open" : ""}><summary>${P ? `Consignes : ${P.applied.length} prise${P.applied.length > 1 ? "s" : ""} en compte${P.ignored.length ? `, ${P.ignored.length} non appliquée${P.ignored.length > 1 ? "s" : ""}` : ""}` : "Ajouter des consignes de montage"}</summary>
+    ${P ? `<div class="two">${P.applied.length ? `<div><h3>Pris en compte</h3>${li(P.applied)}</div>` : ""}${P.ignored.length ? `<div><h3>Non appliqué</h3>${li(P.ignored)}</div>` : ""}</div>` : ""}
+    <form id="rebrief">${briefField(p.opts.brief || "")}<div class="row"><button>Refaire les clips</button>${cfg.settings.claude ? `<label class="check small"><span>Analyse</span><select name="engine">${opt([["auto", "Claude"], ["local", "Locale"]], p.opts.engine)}</select></label>` : ""}<span class="muted small">Remplace les clips de ce projet, y compris vos modifications. La vidéo n'est pas retranscrite.</span></div></form></details>`;
+}
+
 /* ---------- accueil */
 async function home(me) {
   const S = cfg.settings.clip;
   let file = null, template = S.template;
   app.innerHTML = `
   <div class="intro"><h1>Une longue vidéo, plusieurs clips prêts à publier</h1>
-    <p class="muted">Les meilleurs passages sont repérés, notés, recadrés et sous-titrés. Tout est traité sur votre ordinateur${cfg.settings.claude ? ", sauf la transcription, envoyée à Claude pour choisir les passages" : ""}.</p></div>
+    <p class="muted">Les meilleurs passages sont repérés, notés, recadrés et sous-titrés. Tout est traité sur votre ordinateur${cfg.settings.claude ? ", sauf la transcription et vos consignes, envoyées à Claude pour choisir les passages" : ""}.</p></div>
   <form class="panel import">
     <div class="drop"><input type="text" name="src" aria-label="Lien ou chemin de la vidéo" placeholder="Lien YouTube, Twitch, Vimeo… ou chemin d'un fichier" autocomplete="off">
       <button type="button" id="pick">Choisir un fichier</button><input type="file" id="file" accept="video/*,.mkv" hidden>
@@ -47,11 +61,12 @@ async function home(me) {
       <label class="f"><span>Format</span><select name="aspect">${opt(cfg.aspects.map(a => [a, a]), S.aspect)}</select></label>
       <label class="f"><span>Langue parlée</span><select name="language">${opt(LANG)}</select></label>
       <label class="f"><span>Nombre de clips</span><select name="count">${opt([[0, "Automatique"], [3, "3"], [5, "5"], [10, "10"], [20, "20"], [30, "30"]])}</select></label>
-      <label class="f"><span>Analyse</span><select name="engine">${cfg.settings.claude ? opt([["auto", "Claude"], ["local", "Locale"]]) : opt([["local", "Locale (Claude non connecté)"]])}</select></label>
+      <label class="f"><span>Analyse</span><select name="engine">${cfg.settings.claude ? opt([["auto", "Claude"], ["local", "Locale"]]) : opt([["auto", "Locale (Claude non connecté)"]])}</select></label>
       <label class="f"><span>Analyser à partir de</span><input type="text" name="start" placeholder="0:00" inputmode="numeric"></label>
       <label class="f"><span>Jusqu'à</span><input type="text" name="end" placeholder="fin de la vidéo" inputmode="numeric"></label>
       <label class="f wide"><span>Moments recherchés (facultatif)</span><input type="text" name="prompt" maxlength="500" placeholder="Ex. : les passages où il parle d'argent, les moments drôles"></label>
     </div>
+    ${briefField(localStorage.brief || "", true)}
     <div><p class="lab" style="margin-bottom:8px">Style des sous-titres</p>${tplGrid(template)}</div>
     <div class="row"><button class="main" id="go">Créer les clips</button><span class="muted small" id="state"></span></div>
   </form>
@@ -73,6 +88,7 @@ async function home(me) {
     go.disabled = true;
     try {
       const o = Object.fromEntries(new FormData(form)); delete o.src;
+      if ($("#keep").checked && o.brief.trim()) localStorage.brief = o.brief; else localStorage.removeItem("brief");
       Object.assign(o, { template, start: secs(o.start), end: secs(o.end) });
       const body = { opts: o };
       if (file) body.upload = await send(file, p => { const s = $("#state"); if (s) s.textContent = `Import du fichier : ${pct(p)} %`; });
@@ -116,6 +132,7 @@ async function project(me, id) {
   app.innerHTML = `<div class="head"><div><h1>${esc(p.title)}</h1><p class="muted">${p.clips.length} clip${p.clips.length > 1 ? "s" : ""} sur ${mmss(p.info.duration)} de vidéo, notés par ${p.engine === "claude" ? "Claude" : "l'analyse locale"}</p></div>
     <a class="btn" id="zip" href="/api/projects/${id}/zip">Tout télécharger</a></div>
     ${p.warning ? `<p class="err small">${esc(p.warning)}</p>` : ""}
+    ${briefReport(p)}
     ${p.clips.map(c => `<article class="clip" id="c-${c.id}"><div><div class="score">${c.score}<small>indice de viralité, sur 99</small></div></div>
       <div class="vid" style="aspect-ratio:${c.settings.aspect.replace(":", "/")}"></div>
       <div class="body"><h2>${esc(c.title)}</h2>
@@ -124,6 +141,10 @@ async function project(me, id) {
         <div class="grades">${Object.entries(CRIT).map(([k, l]) => `<div class="grade ${c.scores[k] >= 75 ? "hi" : c.scores[k] < 45 ? "lo" : ""}"><b>${esc(c.grades[k])}</b><strong class="small">${l}</strong><p class="muted small">${esc(c.why[k])}</p></div>`).join("")}</div>
         <p class="txt">${esc(c.text)}</p>
         <p class="small">${esc(c.description)} <span class="tags">${esc(c.hashtags.join(" "))}</span></p></div></article>`).join("")}`;
+  $("#rebrief").onsubmit = guard(async e => {
+    e.preventDefault(); if (!confirm("Refaire tous les clips de ce projet avec ces consignes ?")) return;
+    await api(`/projects/${id}/brief`, "POST", { brief: e.target.brief.value, engine: e.target.engine?.value }); route();
+  });
   const seen = {};
   const paint = q => q.clips.forEach(c => {
     const el = $("#c-" + c.id), r = c.render, box = $(".vid", el), url = `/api/projects/${id}/clips/${c.id}`, busy = ["queued", "running", "idle"].includes(r.status);
@@ -150,7 +171,7 @@ async function editor(me, pid, cid) {
   const [p, W] = await Promise.all([api("/projects/" + pid), api(base + "/words")]); if (me !== view) return;
   const clip = p.clips.find(c => c.id === cid);
   if (!clip) throw new Error("Clip introuvable.");
-  const d = { title: clip.title, hook: clip.hook, i0: clip.i0, i1: clip.i1, settings: { ...clip.settings }, edits: structuredClone(clip.edits) };
+  const d = { title: clip.title, hook: clip.hook, i0: clip.i0, i1: clip.i1, settings: { ...clip.settings }, edits: structuredClone(clip.edits), ...(clip.translation ? { lines: clip.translation.lines.map(l => l.text) } : {}) };
   const S = d.settings, kws = new Set(clip.keywords);
   let sel = null, t = 1.2, word = null, dirty = false, mode = "apercu", version = clip.render.version;
   const word0 = i => W.words[i - W.from], ed = i => d.edits[i] || {};
@@ -168,23 +189,25 @@ async function editor(me, pid, cid) {
       <section><h3>Accroche</h3>${sw("hook_on", "Afficher l'accroche")}
         <textarea data-d="hook" maxlength="160" aria-label="Texte de l'accroche">${esc(d.hook)}</textarea>
         <div class="two"><label class="f"><span>Style</span><select data-s="hook_style">${opt(cfg.hooks.map(h => [h.id, h.label]), S.hook_style)}</select></label>
-        <label class="f"><span>Durée</span><select data-s="hook_seconds" data-num>${opt([[3, "3 s"], [5, "5 s"], [8, "8 s"], [0, "Tout le clip"]], S.hook_seconds)}</select></label></div></section>
+        <label class="f"><span>Durée</span><select data-s="hook_seconds" data-num>${opt([...new Set([3, 5, 8, S.hook_seconds || 5])].sort((a, b) => a - b).map(n => [n, n + " s"]).concat([[0, "Tout le clip"]]), S.hook_seconds)}</select></label></div></section>
       <section><h3>Mise en page</h3>
         <div class="two"><label class="f"><span>Format</span><select data-s="aspect">${opt(cfg.aspects.map(a => [a, a]), S.aspect)}</select></label>
         <label class="f"><span>Disposition</span><select data-s="layout">${opt(cfg.layouts.map(l => [l, LAYOUT[l]]), S.layout)}</select></label></div>
         <label class="sw"><span>Cadrage manuel</span><input type="checkbox" id="manual" ${S.crop_x != null ? "checked" : ""}></label>
         <input type="range" id="cropx" min="0" max="1" step="0.01" value="${S.crop_x ?? 0.5}" ${S.crop_x == null ? "disabled" : ""} aria-label="Position horizontale du cadrage">
         ${sw("auto_zoom", "Zooms automatiques")}${cfg.settings.has_logo ? sw("logo", "Afficher le logo") : ""}</section>
-      <section><h3>Coupes</h3>${sw("remove_pauses", "Supprimer les silences")}${sw("remove_fillers", "Supprimer les « euh »")}</section>
+      <section><h3>Montage</h3>${clip.teaser ? sw("cold_open", "Ouvrir sur le moment le plus fort") : ""}
+        <label class="f"><span>Rythme</span><select data-s="pace">${opt([["normal", "Normal"], ["rapide", "Rapide"]], S.pace)}</select></label>${sw("remove_pauses", "Supprimer les silences")}${sw("remove_fillers", "Supprimer les « euh »")}</section>
       <section><h3>Sous-titres</h3>${sw("captions", "Afficher les sous-titres")}${tplGrid(S.template)}
         <div class="two"><label class="f"><span>Police</span><select data-s="font">${opt([["", "Celle du style"], ...cfg.fonts.map(f => [f, f])], S.font)}</select></label>
-        <label class="f"><span>Mots affichés</span><select data-s="max_words" data-num>${opt([["", "Selon le style"], ...[1, 2, 3, 4, 5, 7].map(n => [n, n])], S.max_words)}</select></label>
+        <label class="f"><span>Mots affichés</span><select data-s="max_words" data-num>${opt([["", "Selon le style"], ...[...new Set([1, 2, 3, 4, 5, 7, S.max_words || 7])].sort((a, b) => a - b).map(n => [n, n])], S.max_words)}</select></label>
         <label class="f"><span>Couleur du texte</span><input type="color" data-s="caption_color"></label>
         <label class="f"><span>Mot prononcé</span><input type="color" data-s="highlight_color"></label></div>
         <label class="f"><span>Taille</span><input type="range" data-s="caption_size" data-num min="0.6" max="1.6" step="0.05" value="${S.caption_size}"></label>
         <label class="sw"><span>Position manuelle</span><input type="checkbox" id="ypos" ${S.caption_y != null ? "checked" : ""}></label>
         <input type="range" id="capy" min="0.1" max="0.92" step="0.01" value="${S.caption_y ?? 0.7}" ${S.caption_y == null ? "disabled" : ""} aria-label="Hauteur des sous-titres">
         ${sw("keywords", "Mots-clés en couleur")}${sw("emojis", "Emojis")}</section>
+      ${clip.translation ? `<section><h3>Traduction</h3>${sw("translate", "Sous-titres traduits")}${d.lines.map((l, n) => `<textarea data-line="${n}" rows="2" maxlength="400" aria-label="Phrase traduite ${n + 1}">${esc(l)}</textarea>`).join("")}</section>` : ""}
     </div></div>`;
 
   let ctl, deb;
@@ -256,6 +279,7 @@ async function editor(me, pid, cid) {
     S[el.dataset.s] = el.type === "checkbox" ? el.checked : el.value === "" ? null : "num" in el.dataset ? +el.value : el.value; words(); touch();
   }));
   $("[data-d=hook]").oninput = e => { d.hook = e.target.value; t = Math.min(t, 1.2); word = null; touch(); };
+  $$("[data-line]", side).forEach(el => el.oninput = () => { d.lines[+el.dataset.line] = el.value; touch(); });
   bindTpl(side, id => { S.template = id; S.caption_color = S.highlight_color = null; tplColors(); touch(); });
   const manual = (box, range, key) => { $(box).onchange = e => { $(range).disabled = !e.target.checked; S[key] = e.target.checked ? +$(range).value : null; touch(); }; $(range).oninput = e => { S[key] = +e.target.value; touch(); }; };
   manual("#manual", "#cropx", "crop_x"); manual("#ypos", "#capy", "caption_y");
