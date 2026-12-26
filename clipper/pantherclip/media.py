@@ -158,6 +158,9 @@ def download(url: str, dest: Path, on_progress, cookies_browser: str = "") -> tu
             meta = y.extract_info(url, download=True)
     except yt_dlp.utils.DownloadError as e:
         msg = str(e).replace("ERROR: ", "").split("\n")[0]
+        if "not a bot" in msg:
+            msg = ("YouTube demande de confirmer que vous n'êtes pas un robot. Réessayez dans un instant. Si cela continue, choisissez dans "
+                   "Réglages > Cookies le navigateur où vous êtes connecté à YouTube, ou importez le fichier de la vidéo.")
         raise MediaError(f"Téléchargement impossible : {msg}") from e
     files = [f for f in dest.glob("source.*") if f.suffix not in (".part", ".ytdl")]
     if not files:

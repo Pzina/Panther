@@ -155,3 +155,14 @@ def test_repli_si_claude_echoue(monkeypatch):
     words = make_words("Voici un secret important. " * 12)
     r = analyze.find_clips({}, {"words": words}, env(), {}, "t")
     assert r["clips"] and r["engine"] == "local" and r["warning"].startswith("Panne.")
+
+
+def test_controle_robot_de_youtube_explique(monkeypatch, tmp_path):
+    import yt_dlp
+
+    def refuse(self, url, download=True):
+        raise yt_dlp.utils.DownloadError("ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies")
+
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info", refuse)
+    with pytest.raises(media.MediaError, match="Réglages > Cookies"):
+        media.download("https://www.youtube.com/watch?v=x", tmp_path, lambda v: None)
