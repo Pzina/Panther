@@ -71,14 +71,12 @@ trois-points steal steals interception interceptions assist assists passe passes
 alley-oop poster score scores marque scored but buts goal goals winner wins gagne victoire overtime prolongation record finish comeback
 """)
 
-HOOKS = [
-    (r"\b(savez-vous|sais-tu|saviez-vous|est-ce que|pourquoi|comment|qu'est-ce|et si|imagin\w+)\b", "question ou mise en situation"),
-    (r"\b(did you know|have you ever|what if|imagine|why|how to|how do)\b", "question ou mise en situation"),
-    (r"\b(personne ne|la plupart des|tout le monde|les gens pensent|on vous ment|le probleme|la verite|arretez|ne faites)\b", "affirmation à contre-courant"),
-    (r"\b(nobody|most people|everyone thinks|the truth|the problem|stop doing|don't ever)\b", "affirmation à contre-courant"),
-    (r"\b(la premiere fois|un jour|j'ai (perdu|gagne|decouvert|appris|arrete|failli)|je n'ai jamais)\b", "début d'histoire personnelle"),
-    (r"\b(the first time|one day|i (lost|made|discovered|learned|quit|almost)|i never)\b", "début d'histoire personnelle"),
-]
+REACTION = _set("""
+laugh laughing laughs react reacts reaction upset mad angry apologize apologizes apologized fan fans kid respect fight ejected talking trash prank
+funny crying hug bench ref refs referee disrespect stare confused shocked celebrate
+rire rit rigole reaction reagit enerve colere excuse excuses supporter supporters gamin respect bagarre expulse chambre chambrage blague drole
+pleure banc arbitre regard celebre provoque provocation
+""")
 
 # emoji : débuts de mots (sans accents) qui le déclenchent
 EMOJI_STEMS = {

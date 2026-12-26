@@ -20,7 +20,8 @@ from .media import SR, Info, MediaError, ffmpeg, read_audio, read_frames
 from .reframe import Reframer, Scene
 from .transcribe import tidy
 
-LEAD, TAIL = 0.12, 0.30  # marge autour des paroles, en secondes
+LEAD, TAIL = 0.12, 0.20  # marge autour des paroles, en secondes : on entre sur la voix et on sort dès la chute
+MIN_RUN = 0.45  # un morceau plus court entre deux coupes se voit comme un défaut
 
 
 def clip_words(transcript: dict, clip: dict) -> list[dict]:
@@ -41,15 +42,17 @@ def clip_words(transcript: dict, clip: dict) -> list[dict]:
 class Timeline:
     """Correspondance entre la vidéo source et le clip monté, calée sur la grille d'images."""
 
-    def __init__(self, words: list[dict], settings: dict, env: np.ndarray, info: Info, teaser: list | None = None, env_step: float = 0.05):
+    def __init__(self, words: list[dict], settings: dict, env: np.ndarray, info: Info, teaser: list | None = None, env_step: float = 0.05,
+                 near: tuple[float, float] = (0.0, 1e9)):
+        """`near` : fin du mot qui précède le clip et début de celui qui le suit, à ne pas laisser entendre."""
         kept = [k for k, w in enumerate(words) if not w["off"]]
         if not kept:
             raise MediaError("Tous les mots du clip sont supprimés.")
         self.fps = info.rate
         # Calé sur la grille d'images de la vidéo entière : les analyses se réutilisent d'un découpage à l'autre.
-        self.first = int(max(0.0, words[0]["s"] - LEAD) * self.fps)
+        self.first = int(max(0.0, words[0]["s"] - LEAD, min(near[0], words[0]["s"] - 0.03)) * self.fps)
         self.start = self.first / self.fps
-        end = min(info.duration, words[-1]["e"] + TAIL)
+        end = min(info.duration, words[-1]["e"] + TAIL, max(near[1] - 0.02, words[-1]["e"] + 0.05))
         self.count = max(1, int(round((end - self.start) * self.fps)))
         mask = np.ones(self.count, bool)
         voiced = [env[int(w["s"] / env_step):int(w["e"] / env_step) + 1] for w in words]
@@ -59,15 +62,17 @@ class Timeline:
         pause, after, before = (0.22, 0.07, 0.06) if settings.get("pace") == "rapide" else (0.45, 0.14, 0.10)
 
         def cut(s: float, e: float):
-            a, b = round((s - self.start) * self.fps), round((e - self.start) * self.fps)
+            a, b = max(0, round((s - self.start) * self.fps)), max(0, round((e - self.start) * self.fps))
             if b > a:
-                mask[max(0, a):max(0, b)] = False
+                mask[a:b] = False
+            return a, b
 
         first, last = kept[0], kept[-1]
         if first > 0:
             cut(self.start, words[first]["s"] - 0.04)
         if last < len(words) - 1:
             cut(words[last]["e"] + 0.04, end + 1)
+        blanks = []
         for p, q in zip(kept, kept[1:]):
             s, e = words[p]["e"], words[q]["s"]
             if q - p > 1:
@@ -76,7 +81,8 @@ class Timeline:
                 gap = env[int(s / env_step) + 1:int(e / env_step)]
                 # Un blanc bruyant (rire, applaudissements, action) est conservé.
                 if not len(gap) or float(gap.mean()) < 0.45 * loud:
-                    cut(s + after, e - before)
+                    blanks.append(cut(s + after, e - before))
+        self._merge(mask, blanks)
         if not mask.any():
             mask[0] = True
         self.mask = mask
@@ -91,6 +97,21 @@ class Timeline:
             opening = [{**w, "lead": True, "s": float(np.searchsorted(self.lead, a)) / self.fps, "e": float(np.searchsorted(self.lead, b)) / self.fps}
                        for w, a, b in spans if self.lead[0] <= (a + b) / 2 <= self.lead[-1]]
             self.words = [w for w in opening if w["e"] > w["s"]] + self.words
+
+    def _merge(self, mask: np.ndarray, blanks: list[tuple[int, int]]):
+        """Rend le blanc voisin aux morceaux trop courts, qui passeraient à l'écran comme un raté."""
+        least = round(MIN_RUN * self.fps)
+        while True:
+            edges = np.nonzero(np.diff(np.concatenate([[False], mask, [False]]).astype(int)))[0].reshape(-1, 2)
+            for a, b in edges:
+                around = [x for x in blanks if x[1] == a or x[0] == b]
+                if b - a < least and around:
+                    x = min(around, key=lambda x: x[1] - x[0])
+                    mask[x[0]:x[1]] = True
+                    blanks.remove(x)
+                    break
+            else:
+                return
 
     def _lead(self, teaser: list) -> np.ndarray:
         """Images du moment fort jouées en ouverture ; vide s'il est déjà au début du clip ou hors du clip."""
@@ -138,7 +159,9 @@ def translated(words: list[dict], translation: dict) -> list[dict]:
 
 
 def make_timeline(transcript: dict, clip: dict, env: np.ndarray, info: Info) -> Timeline:
-    return Timeline(clip_words(transcript, clip), clip["settings"], env, info, clip.get("teaser"))
+    words, a, b = transcript["words"], clip["i0"], clip["i1"]
+    near = (words[a - 1]["e"] if a else 0.0, words[b + 1]["s"] if b + 1 < len(words) else 1e9)
+    return Timeline(clip_words(transcript, clip), clip["settings"], env, info, clip.get("teaser"), near=near)
 
 
 class Composer:
@@ -176,7 +199,9 @@ class Composer:
         return premultiplied(im), x, y
 
     def _zoom_track(self) -> np.ndarray:
-        """Zoom par image du clip : un cran à chaque nouvelle phrase, net sur une coupe, adouci sinon."""
+        """Zoom par image du clip : un cran à chaque nouvelle phrase, net sur une coupe, adouci sinon.
+
+        Une phrase longue ne laisse pas l'image figée : le cran suivant tombe alors sur une respiration."""
         n = len(self.tl.src)
         z = np.ones(n)
         if not self.st["auto_zoom"]:
@@ -189,8 +214,17 @@ class Composer:
                 marks.append(int(w["s"] * fps))
             prev = w
         levels, last, level = [(0, 0)], 0, 0
-        for m in sorted(set(marks) | jumps):
-            if m - last >= (1.5 if self.st.get("pace") == "rapide" else 2.4) * fps:
+        short, long = (1.5, 3.5) if self.st.get("pace") == "rapide" else (2.4, 5.5)
+        breaths = [(int(b["s"] * fps), b["s"] - a["e"] + 0.3 * (a["w"].rstrip("\u00a0 ")[-1:] in ",;:"))
+                   for a, b in zip(self.tl.words, self.tl.words[1:])]
+        for m in sorted(set(marks) | jumps | {n}):
+            while m - last > long * fps:
+                rest = [x for x in breaths if last + (short + 0.6) * fps <= x[0] <= min(last + long * fps, m - short * fps)]
+                if not rest:
+                    break
+                last, level = max(rest, key=lambda x: x[1])[0], 1 - level
+                levels.append((last, level))
+            if m < n and m - last >= short * fps:
                 level = 1 - level
                 levels.append((m, level))
                 last = m

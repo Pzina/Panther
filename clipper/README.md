@@ -22,12 +22,25 @@ le modèle vocal (environ 500 Mo).
 1. **Import** : fichier, chemin local ou lien (YouTube, Twitch, Vimeo… via yt-dlp), avec une plage de temps facultative.
 2. **Transcription** mot à mot, en local, avec Whisper.
 3. **Choix des passages** selon la durée, le genre et les moments demandés.
-4. **Indice de viralité** sur 99 : accroche (35 %), déroulé (25 %), valeur (25 %), tendance (15 %), chacun avec une note de A+ à F et une explication.
+4. **Indice de viralité** sur 99 : accroche (40 %), déroulé (25 %), valeur (25 %), tendance (10 %), chacun avec une note de A+ à F et une explication.
 5. **Montage** : suivi du visage et de la personne qui parle, écran partagé à 2, 3 ou 4, écran + visage, jeu + visage, fond flou,
    zooms, silences et « euh » supprimés, sous-titres animés (8 styles), mots-clés en couleur, emojis, accroche, logo, son normalisé.
 6. **Éditeur** : couper ou corriger un mot, changer le début et la fin, la mise en page, le style ou l'accroche, puis réexporter.
 
 Formats : 9:16, 1:1, 4:5 et 16:9, en MP4 1080p.
+
+## Méthodes des clips qui marchent
+
+Le choix des passages, les titres et le montage suivent une étude de plus de 200 000 TikTok, succès et échecs comparés pour un même créateur :
+
+- le clip entre dans le sujet sur la voix, sans salutation ni « alors, bon, euh » ;
+- sont préférés les échanges, les situations entre personnes, les révélations, les vraies questions ;
+- le titre pose la situation en 9 à 18 mots dès la première image, sans dévoiler la chute ;
+- le cadrage change au moins toutes les 5,5 secondes environ, sans morceaux trop courts ;
+- le clip va jusqu'au moment annoncé, puis s'arrête net, sans « merci, abonnez-vous » ;
+- les emojis restent rares.
+
+Chiffres, sources et limites : [ETUDE.md](ETUDE.md). Vos consignes passent avant ces règles.
 
 ## Consignes de montage
 
@@ -61,7 +74,7 @@ L'usage est facturé par Anthropic, de l'ordre de quelques dizaines de centimes 
 
 ## Bon à savoir
 
-- L'indice de viralité sert à trier les clips. Il ne prédit pas le nombre de vues ; la note « tendance » repère des thèmes
+- L'indice de viralité sert à trier les clips. Il ne prédit pas le nombre de vues (l'écart mesuré est réel mais modeste) ; la note « tendance » repère des thèmes
   porteurs, elle ne consulte pas les tendances du jour.
 - Le choix des passages repose sur la parole : une vidéo sans voix ne donne pas de clips.
 - Si YouTube exige une connexion, choisissez votre navigateur dans **Réglages > Cookies**. Si un site cesse de fonctionner,
@@ -76,6 +89,7 @@ L'usage est facturé par Anthropic, de l'ordre de quelques dizaines de centimes 
 |---|---|
 | `store.py` | projets et file de travaux |
 | `transcribe.py`, `analyze.py`, `lexicon.py` | transcription, choix et notation |
+| `viral.py` | règles tirées de l'étude |
 | `brief.py`, `options.py` | consignes et validation des réglages |
 | `vision.py`, `reframe.py` | plans, visages, mise en page |
 | `captions.py`, `render.py` | sous-titres et montage |
